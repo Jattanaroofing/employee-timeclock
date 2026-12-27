@@ -25,7 +25,7 @@ const SNAP_START_LEN = history.length;   // where this visit started in the brow
 const SNAP_EMBED = SNAP_ONLY && (() => { try { return window.parent !== window && !!window.parent.IncSnapora; } catch { return false; } })();
 let snapTone = new URLSearchParams(location.search).get('tone') === 'light' ? 'light' : 'dark';
 if (SNAP_EMBED) document.documentElement.classList.add('snap-embed');
-const APP_VERSION = 'Update 71';   // shown at the bottom of Settings and Admin settings
+const APP_VERSION = 'Update 72';   // shown at the bottom of Settings and Admin settings
 // Shiftora is uploaded as index.html + app.js + styles.css + setup/: they must all come from the same update.
 // (GitHub can serve an older copy for up to 10 minutes right after an upload.)
 const HTML_BUILD = document.documentElement.dataset.build || '';
@@ -2770,6 +2770,7 @@ function shiftRow(sh, { admin = false, onClick = null } = {}) {
       h('div', { class: 'row-value' }, live ? elapsedNode(sh.clock_in_at, 'mono') : durText(sh.net_minutes)),
       h('div', { class: 'row-tags' },
         autoMark(sh),
+        sh.is_stat ? h('span', { class: 'tag' }, 'Stat holiday pay') : null,
         sh.hours_only || sh.auto_kind === 'schedule' ? null : sh.clock_in_method !== 'device' ? h('span', { class: 'tag' }, METHOD_LABEL[sh.clock_in_method]) : null,
         Number(sh.revision_count) > 0 ? h('span', { class: 'tag warn' }, 'Corrected') : null,
         sh.location_mismatch ? h('span', { class: 'tag warn' }, 'Different place') : null,
@@ -2844,7 +2845,10 @@ async function shiftSheet(sh, { admin = false } = {}) {
       'The phone couldn’t find its location 3 times, so it carried on (Admin settings → Location and worksites).',
       h('div', { class: 'muted small' }, noLoc.map((f) => `${NOLOC_LABEL[f.action]} ${fmtTime(f.created_at)}: ${f.reason || 'no reason given'}`).join(' · '))) : null,
     admin && autoEnded.length ? h('div', { class: 'notice info' }, autoEnded.map((b) => `Lunch ended automatically at ${fmtTime(b.ended_at)}, after ${Math.round((new Date(b.ended_at) - new Date(b.started_at)) / 60000)} minutes (the company’s lunch limit). `).join('')) : null,
-    sh.needs_review ? h('div', { class: 'notice warn' }, sh.review_reason || 'Needs review') : null,
+    sh.needs_review ? h('div', { class: 'notice warn review-note' }, h('div', {}, sh.review_reason || 'Needs review'),
+      admin ? h('button', { class: 'btn btn-sm btn-fixed', type: 'button', onclick: async (e) => {
+        if (await act(e.currentTarget, () => rpc('admin_mark_shifts_fixed', { p_shift_ids: [sh.shift_id] }), 'Marked fixed') !== undefined) { sheet.close(); reroute(); }
+      } }, icon('check', 16), 'Fixed') : null) : null,
     revs.length ? h('div', { class: 'stack' }, h('h3', {}, 'Correction history'), revs.map(revisionCard)) : null,
     h('div', { class: 'sheet-actions' },
       admin ? h('button', { class: 'btn btn-danger', onclick: () => { sheet.close(); deleteShiftSheet(sh); } }, 'Delete') : null,
@@ -3024,6 +3028,7 @@ function hoursTable(list, opts = {}) {
     const tags = [
       r.is_active ? h('span', { class: 'ht-live' }, h('span', { class: 'pulse' }), 'On the clock') : null,
       autoMark(r),
+      r.is_stat ? h('span', { class: 'tag' }, 'Stat holiday pay') : null,
       r.clock_in_method && r.clock_in_method !== 'device' && !r.hours_only && r.auto_kind !== 'schedule' ? h('span', { class: 'tag' }, METHOD_LABEL[r.clock_in_method]) : null,
       Number(r.revision_count) > 0 ? h('span', { class: 'tag warn' }, 'Corrected') : null,
       r.location_mismatch ? h('span', { class: 'tag warn' }, 'Different place') : null,
@@ -4501,7 +4506,7 @@ async function askExtra(text, q, c) {
         'Add or change it in All work hours → Stat pay.');
     }
     if (!c.admin && has(/ (?:my|i|me) /) && has(/ (?:pay|paid|get|got) /)) {
-      const mine = await db(S.sb.from('shift_details').select('work_date,net_minutes').eq('worksite_source', 'stat').order('work_date', { ascending: false }).limit(10));
+      const mine = await db(S.sb.from('shift_details').select('work_date,net_minutes').eq('is_stat', true).order('work_date', { ascending: false }).limit(10));
       return res(mine.length ? `Your stat holiday pay: ${mine.length} holiday${mine.length === 1 ? '' : 's'}.` : 'No stat holiday pay yet.',
         mine.map((x) => [all.find((y) => y.holiday_date === x.work_date)?.name || 'Stat holiday', minutesText(x.net_minutes), fmtYMD(x.work_date)]),
         'BC rule: if you worked 15 of the 30 days before a stat holiday, you get an average day’s pay.');
@@ -5316,10 +5321,11 @@ PAGES.admin = async () => {
     .lte('effective_from', todayYMD()).order('effective_from', { ascending: false })).catch(() => []) : [];
   const rateOf = (id) => Number(rateRows.find((x) => x.employee_id === id)?.hourly_rate) || 0;
   const todo = [];
-  const item = (tone, ic, title, sub, btnLabel, action) => todo.push(h('div', { class: `todo ${tone}` },
+  const item = (tone, ic, title, sub, btnLabel, action, extra = null) => todo.push(h('div', { class: `todo ${tone}` },
     h('div', { class: 'todo-icon' }, icon(ic, 20)),
     h('div', { class: 'todo-main' }, h('div', { class: 'todo-title' }, title), sub ? h('div', { class: 'muted small' }, sub) : null),
-    typeof action === 'string' ? h('a', { class: 'btn btn-sm btn-primary', href: action }, btnLabel) : h('button', { class: 'btn btn-sm btn-primary', onclick: action }, btnLabel)));
+    h('div', { class: 'todo-btns' }, extra,
+      typeof action === 'string' ? h('a', { class: 'btn btn-sm btn-primary', href: action }, btnLabel) : h('button', { class: 'btn btn-sm btn-primary', onclick: action }, btnLabel))));
 
   // forgotten clock-outs first
   for (const c of d.clocked_in) {
@@ -5338,7 +5344,15 @@ PAGES.admin = async () => {
   if (d.access_requests) item('attn', 'users', `${d.access_requests} sign-in request${d.access_requests === 1 ? '' : 's'}`, 'Someone tried to sign in and isn’t approved yet', 'Review', '#/admin/employees');
   if (oldReports.length) item('attn', 'report', `${oldReports.length} report${oldReports.length === 1 ? '' : 's'} waiting for review`, 'Submitted from a work group', 'Review', '#/admin/reports');
   if (d.unpaid_reports) item('attn', 'wallet', `${d.unpaid_reports} approved report${d.unpaid_reports === 1 ? '' : 's'} not paid yet`, `${money(d.outstanding_amount)} outstanding`, 'Record payment', '#/admin/pay');
-  if (d.shifts_needing_review) item('attn', 'hours', `${d.shifts_needing_review} shift${d.shifts_needing_review === 1 ? '' : 's'} to check`, 'For example a lunch longer than allowed', 'Check', () => { AF.hoursStatus = 'review'; go('admin/hours'); });
+  if (d.shifts_needing_review) item('attn', 'hours', `${d.shifts_needing_review} shift${d.shifts_needing_review === 1 ? '' : 's'} to check`, 'For example a lunch longer than allowed', 'Check', () => reviewShiftsSheet(),
+    h('button', { class: 'btn btn-sm btn-fixed', type: 'button', title: 'Mark them checked without changing anything', onclick: async (e) => {
+      const ids = (await db(S.sb.from('shift_details').select('shift_id').eq('needs_review', true).limit(500)).catch(() => [])).map((x) => x.shift_id);
+      if (await act(e.currentTarget, () => rpc('admin_mark_shifts_fixed', { p_shift_ids: ids }), ids.length === 1 ? 'Marked fixed' : `${ids.length} shifts marked fixed`) !== undefined) reroute();
+    } }, icon('check', 16), 'Fixed'));
+  // Update 72: a file of the app that isn't uploaded next to index.html
+  const missingFiles = await checkAppFiles();
+  if (missingFiles.length) item('bad', 'alert', `${missingFiles.length} file${missingFiles.length === 1 ? ' is' : 's are'} missing from your website`,
+    missingFiles.slice(0, 4).join(', ') + (missingFiles.length > 4 ? ` and ${missingFiles.length - 4} more` : ''), 'How to fix', () => missingFilesSheet(missingFiles));
   if (d.missing_rates) item('attn', 'wallet', `${d.missing_rates} employee${d.missing_rates === 1 ? ' has' : 's have'} no wage rate`, 'Earnings and amounts to pay can’t be worked out', 'Set rates', '#/admin/employees');
   if (b && !b.drive_connected) item('attn', 'database', 'Google Drive backups are off', 'Connect Google Drive so your records are backed up', 'Set up', '#/admin/data');
   else if (b?.last_run?.status === 'failed') item('bad', 'database', 'The last backup failed', b.last_run.error || '', 'Check', '#/admin/data');
@@ -6503,6 +6517,84 @@ function manageSiteCard(x, st, refresh) {
       h('button', { class: 'btn btn-sm btn-danger', type: 'button', onclick: () => deleteSiteFlow(x, refresh) }, icon('trash', 16), 'Delete')));
 }
 
+// ---------------------------------------------------------------------
+// Update 72: is every file of the app uploaded next to index.html? (admin dashboard; checked once each time the app opens)
+// ---------------------------------------------------------------------
+const SPLIT_BUILD = !SNAP_ONLY && !!document.querySelector('script[src*="app.js"]');
+const stylesLoaded = () => { try { return getComputedStyle(document.documentElement).getPropertyValue('--slate').trim() !== ''; } catch { return true; } };
+let FILES_CHECK = null;
+function checkAppFiles() {
+  if (!SPLIT_BUILD) return Promise.resolve([]);
+  if (!FILES_CHECK) FILES_CHECK = (async () => {
+    const names = ['app.js', 'styles.css', 'sw.js', 'manifest.webmanifest', 'app-icon.png', ...CODE.map(([id]) => codeFile(id))];
+    const missing = new Set(stylesLoaded() ? [] : ['styles.css']);
+    let reached = 0;
+    const look = async (n) => {
+      try {
+        const r = await fetch(`${n}?check=${Date.now()}`, { method: 'HEAD', cache: 'no-store' });
+        reached++; if (r.status === 404) missing.add(n);
+      } catch { /* offline: can't tell */ }
+    };
+    for (let i = 0; i < names.length; i += 8) await Promise.all(names.slice(i, i + 8).map(look));
+    if (!reached) FILES_CHECK = null;   // couldn't reach the website: look again next time
+    return names.filter((n) => missing.has(n));
+  })();
+  return FILES_CHECK;
+}
+function missingFilesSheet(files) {
+  const app = files.filter((f) => !f.startsWith('setup/')), setup = files.filter((f) => f.startsWith('setup/')).map((f) => f.slice(6));
+  const sheet = openSheet({ title: 'Missing files' });
+  put(sheet.body, h('div', { class: 'stack' },
+    h('p', {}, 'These files aren’t on your website yet. They’re in the files I sent you with each update. Upload them to the same GitHub repository as index.html (employee-timeclock).'),
+    app.length ? card({}, h('strong', {}, 'Next to index.html'), h('ul', { class: 'missing-list' }, app.map((f) => h('li', {}, f))),
+      h('ol', { class: 'small' }, h('li', {}, 'On github.com, open the employee-timeclock repository.'), h('li', {}, 'Tap Add file → Upload files.'),
+        h('li', {}, 'Choose the files above, then tap Commit changes.'))) : null,
+    setup.length ? card({}, h('strong', {}, `In the setup folder (${setup.length})`), h('ul', { class: 'missing-list' }, setup.slice(0, 60).map((f) => h('li', {}, f))),
+      h('ol', { class: 'small' }, h('li', {}, 'On github.com, open the employee-timeclock repository, then the setup folder (if there is none yet: Add file → Upload files, and drag the whole setup folder from your Mac).'),
+        h('li', {}, 'Tap Add file → Upload files, choose the files above, then tap Commit changes.')),
+      h('p', { class: 'muted small' }, 'The setup files are only used by Data & backups → Setup and server code, to show the code you paste into Supabase. The app works without them.')) : null,
+    h('p', { class: 'muted small' }, 'After uploading, wait a minute, then reopen Shiftora. This message goes away by itself when every file is there.'),
+    h('button', { class: 'btn btn-block', type: 'button', onclick: () => sheet.close() }, 'Close')));
+}
+// styles.css missing: everything looks plain, so say so at the top (styled here, because the style file is what's missing)
+if (SPLIT_BUILD) window.addEventListener('load', () => setTimeout(() => {
+  if (stylesLoaded() || document.getElementById('no-styles-note')) return;
+  const n = document.createElement('div');
+  n.id = 'no-styles-note'; n.setAttribute('role', 'alert');
+  n.textContent = 'The file styles.css is missing from your website, so Shiftora looks plain. Upload styles.css next to index.html in GitHub (Add file → Upload files).';
+  Object.assign(n.style, { position: 'fixed', top: '0', left: '0', right: '0', zIndex: '9999', background: '#B4351F', color: '#fff', padding: '12px 16px', font: '600 15px/1.4 -apple-system, system-ui, sans-serif' });
+  document.body.prepend(n);
+  document.body.style.paddingTop = `${n.offsetHeight}px`;   // so it covers nothing
+}, 800));
+
+// Admin dashboard → "N shifts to check": every shift waiting, with Open (the shift) and Fixed (checked, nothing changed)
+async function reviewShiftsSheet() {
+  const sheet = openSheet({ title: 'Shifts to check' });
+  const draw = async () => {
+    put(sheet.body, h('div', { class: 'spinner' }));
+    let rows;
+    try { rows = await db(S.sb.from('shift_details').select('*').eq('needs_review', true).order('clock_in_at', { ascending: false }).limit(300)); }
+    catch (e) { return put(sheet.body, h('div', { class: 'notice bad' }, friendlyError(e))); }
+    if (!rows.length) { put(sheet.body, empty('Nothing to check. All done.'), h('button', { class: 'btn btn-block', type: 'button', onclick: () => sheet.close() }, 'Close')); reroute(); return; }
+    const fix = async (btn, ids) => {
+      const n = await act(btn, () => rpc('admin_mark_shifts_fixed', { p_shift_ids: ids }), ids.length === 1 ? 'Marked fixed' : `${ids.length} shifts marked fixed`);
+      if (n !== undefined) draw();
+    };
+    put(sheet.body,
+      h('p', { class: 'muted small' }, '“Fixed” marks a shift as checked without changing anything. To change the times, tap Open, then Edit shift.'),
+      h('div', { class: 'list review-list' }, rows.map((r) => h('div', { class: 'row-item review-row' },
+        h('div', { class: 'row-main' },
+          h('div', { class: 'row-title' }, `${r.display_name || r.full_name || 'Someone'} · ${fmtYMD(r.work_date)}`),
+          h('div', { class: 'row-sub' }, `${fmtTime(r.clock_in_at)}–${r.clock_out_at ? fmtTime(r.clock_out_at) : 'now'} · ${r.worksite_label || ''}`),
+          h('div', { class: 'row-sub review-why' }, r.review_reason || 'Needs review')),
+        h('div', { class: 'row gap-sm' },
+          h('button', { class: 'btn btn-sm', type: 'button', onclick: () => { sheet.close(); shiftSheet(r, { admin: true }); } }, 'Open'),
+          h('button', { class: 'btn btn-sm btn-primary btn-fixed', type: 'button', onclick: (e) => fix(e.currentTarget, [r.shift_id]) }, icon('check', 16), 'Fixed'))))),
+      rows.length > 1 ? h('button', { class: 'btn btn-block review-all', type: 'button', onclick: (e) => fix(e.currentTarget, rows.map((r) => r.shift_id)) }, icon('check', 16), `All ${rows.length} fixed`) : null);
+  };
+  draw();
+}
+
 // Rename a job site (its hours stay; new clock-ins on that street get the new name)
 async function renameSiteFlow(x, refresh) {
   const v = await formSheet({ title: 'Rename job site', confirm: 'Save name',
@@ -6512,19 +6604,60 @@ async function renameSiteFlow(x, refresh) {
   const r = await act(null, () => rpc('admin_rename_worksite', { p_worksite_id: x.id, p_label: v.label }), 'Job site renamed');
   if (r !== undefined) (refresh || reroute)();
 }
-// Merge one job site into another: all hours, groups, reports and notes move; the merged site disappears
+// Merge one job site into another: all hours, groups, reports and notes move; the merged site disappears, and new
+// clock-ins at its address (and IncAtor's jobs there) go to the site it was merged into (step AY)
 async function mergeSiteFlow(x, refresh) {
-  const sites = await db(S.sb.from('worksites').select('id,label,is_active').neq('id', x.id).order('label')).catch(() => []);
+  const sites = await db(S.sb.from('worksites').select('id,label,is_active,created_at,completed_at,street,locality').neq('id', x.id).limit(5000)).catch(() => []);
   if (!sites.length) return toast('There is no other job site to merge into.', 'bad');
-  const v = await formSheet({ title: `Merge “${x.label}”`, confirm: 'Merge job sites', danger: true,
-    text: `Everything at “${x.label}” moves into the site you choose: every shift, open hours (they join that person’s open group there), submitted groups, reports and notes. Nothing is lost, and totals stay the same. “${x.label}” then disappears, and new clock-ins on its street go to the chosen site.`,
-    fields: [{ name: 'into', label: 'Merge into', type: 'select', options: sites.map((w) => [w.id, `${w.label}${w.is_active ? '' : ' (completed)'}`]), value: sites[0].id }] });
-  if (!v) return;
-  const into = sites.find((w) => w.id === v.into);
-  const r = await act(null, () => rpc('admin_merge_worksites', { p_from: x.id, p_into: v.into }));
-  if (r === undefined) return;
-  toast(`Merged into ${into?.label || 'the chosen site'}: ${r.shifts} shift${r.shifts === 1 ? '' : 's'} moved`);
-  (refresh || reroute)();
+  const st = { q: '', show: 'active', sort: 'name', pick: null };
+  const sheet = openSheet({ title: `Merge “${x.label}” into…` });
+  const search = h('input', { type: 'search', class: 'merge-search', placeholder: 'Search job sites', 'aria-label': 'Search job sites', autocomplete: 'off' });
+  const showBar = h('div', { class: 'seg merge-show', role: 'radiogroup', 'aria-label': 'Show' });
+  const sortSel = h('select', { class: 'merge-sort', 'aria-label': 'Sort' }, [['name', 'Name A–Z'], ['name_desc', 'Name Z–A'], ['newest', 'Newest first'], ['oldest', 'Oldest first'], ['completed', 'Recently completed']]
+    .map(([v, l]) => h('option', { value: v }, l)));
+  const list = h('div', { class: 'list merge-list' });
+  const count = h('div', { class: 'muted small merge-count' });
+  const go2 = h('button', { class: 'btn btn-danger btn-block merge-go', type: 'button', disabled: true }, icon('swap', 18), 'Merge');
+  const norm = (t) => String(t || '').toLowerCase();
+  function drawShow() {
+    put(showBar, [['active', 'Active'], ['completed', 'Completed'], ['all', 'All']].map(([v, l]) => {
+      const n = v === 'all' ? sites.length : sites.filter((w) => (v === 'active') === !!w.is_active).length;
+      return h('button', { type: 'button', role: 'radio', 'aria-checked': String(st.show === v), 'aria-selected': String(st.show === v), onclick: () => { st.show = v; drawShow(); drawList(); } }, `${l} (${n})`);
+    }));
+  }
+  function drawList() {
+    const q = norm(st.q).trim();
+    let l = sites.filter((w) => st.show === 'all' || (st.show === 'active') === !!w.is_active)
+      .filter((w) => !q || [w.label, w.street, w.locality].some((t) => norm(t).includes(q)));
+    const by = { name: (a, b) => a.label.localeCompare(b.label), name_desc: (a, b) => b.label.localeCompare(a.label),
+      newest: (a, b) => String(b.created_at).localeCompare(String(a.created_at)), oldest: (a, b) => String(a.created_at).localeCompare(String(b.created_at)),
+      completed: (a, b) => String(b.completed_at || '').localeCompare(String(a.completed_at || '')) };
+    l = l.sort(by[st.sort] || by.name);
+    put(count, `${l.length} job site${l.length === 1 ? '' : 's'}`);
+    put(list, l.length ? l.slice(0, 300).map((w) => h('button', { type: 'button', class: `row-item merge-row${st.pick?.id === w.id ? ' picked' : ''}`, 'aria-pressed': String(st.pick?.id === w.id),
+      onclick: () => { st.pick = w; drawList(); put(go2, icon('swap', 18), `Merge into “${w.label}”`); go2.disabled = false; } },
+      h('div', { class: 'row-main' }, h('div', { class: 'row-title' }, w.label),
+        h('div', { class: 'row-sub' }, w.is_active ? 'Active' : `Completed${w.completed_at ? ` ${fmtYMD(localYMD(w.completed_at))}` : ''}`)),
+      st.pick?.id === w.id ? icon('check', 18) : null)) : empty(q ? 'No job site matches.' : st.show === 'completed' ? 'No completed job sites.' : 'No active job sites. Try Completed or All.'));
+  }
+  search.addEventListener('input', () => { st.q = search.value; drawList(); });
+  sortSel.addEventListener('change', () => { st.sort = sortSel.value; drawList(); });
+  go2.addEventListener('click', async () => {
+    const into = st.pick; if (!into) return;
+    const ok = await formSheet({ title: 'Merge job sites?', confirm: `Merge into “${into.label}”`, danger: true,
+      text: `“${x.label}” disappears. Everything there moves into “${into.label}”: every shift, open hours (they join that person’s open group there), submitted groups, reports and notes. Nothing is lost, and totals stay the same. From now on, anyone who clocks in at “${x.label}” (and IncAtor jobs at that address) goes to “${into.label}”.` });
+    if (!ok) return;
+    const r = await act(go2, () => rpc('admin_merge_worksites', { p_from: x.id, p_into: into.id }));
+    if (r === undefined) return;
+    sheet.close();
+    toast(`Merged into ${into.label}: ${r.shifts} shift${r.shifts === 1 ? '' : 's'} moved. New clock-ins at ${x.label} go there too.`);
+    (refresh || reroute)();
+  });
+  put(sheet.body, h('div', { class: 'stack' },
+    h('p', { class: 'muted small' }, `Pick the job site to keep. “${x.label}” goes into it, and new clock-ins at “${x.label}” go there too.`),
+    search, h('div', { class: 'row gap-sm wrap-row merge-tools' }, showBar, sortSel), count, list, go2));
+  drawShow(); drawList();
+  setTimeout(() => search.focus(), 50);
 }
 
 // What "pick list" means, in plain words (mode: the clock-in location rule; default the saved one)
@@ -6598,7 +6731,7 @@ function groupBySite(rows) {
       map.set(r.worksite_id, x);
     }
     x.rows.push(r);
-    x.days.add(r.work_date);
+    if (!r.is_stat) x.days.add(r.work_date);   // stat holiday pay is paid, not a day worked there
     if (r.work_date < x.first) x.first = r.work_date;
     if (r.work_date > x.last) x.last = r.work_date;
     if (r.is_active) x.live += 1;
@@ -7344,10 +7477,10 @@ PAGES['admin/settings'] = async () => {
         field('grouping_mode', 'Group hours by', 'select', { options: [['street_locality', 'Street and town'], ['street_only', 'Street name only']],
           help: 'Applies to new locations. Each employee gets one open group per site until they submit it.' }),
         incatorBox())),
-    'site_complete_days' in cs ? section('Job sites: Active and Completed', 'Mark a job site Completed automatically when the crew has moved on',
+    'site_complete_days' in cs ? section('Job sites: Active and Completed', 'Mark a job site Completed automatically when the whole crew has moved on',
       field('site_auto_complete', 'Mark job sites Completed automatically', 'checkbox'),
-      field('site_complete_days', 'After the crew has clocked in somewhere else for (work days)', 'number', { min: 1, max: 60,
-        help: 'Default 2. Example: the crew worked at 17 Street, then clocks in on Robertson Avenue two work days in a row. 17 Street is marked Completed and Robertson Avenue stays Active.' }),
+      field('site_complete_days', 'After the whole crew has clocked in at other sites for (work days)', 'number', { min: 1, max: 60,
+        help: 'Default 2. Example: the crew worked at 17 Street, then everyone in it clocks in on Robertson Avenue (or other sites) two work days in a row. 17 Street is marked Completed. If only one of them moved, 17 Street stays Active.' }),
       h('p', { class: 'muted small' }, 'A site where someone else is still working isn’t completed. You can also mark any site Completed or Active yourself with the button on its card (Job sites). If someone clocks in at a Completed site by location, it becomes Active again.'))
       : section('Job sites: Active and Completed', 'Mark a job site Completed automatically', h('div', { class: 'notice info' }, 'Run database step AF first (Data & backups → Setup and server code).')),
     h('div', { class: 'grid-2' },
@@ -13151,6 +13284,7 @@ const CODE = [
   ['sql-update48', 'Database step AV — phone-alert test with Shiftora closed, and pay stub deductions', 'Run once, after step AU.'],
   ['sql-update49', 'Database step AW — IncAtor can see which job sites are Completed (read-only)', 'Run once, after step AV.'],
   ['sql-update50', 'Database step AX — photos from IncAtor’s Job Photos go into Snapora', 'Run once, after step AW.'],
+  ['sql-update51', 'Database step AY — merges catch new clock-ins, Completed when the crew moves on, “Fixed”', 'Run once, after step AX.'],
   ['sql-admin', 'Make yourself the first administrator', 'Edit the two values, then run once.'],
   ['fn-drive-backup', 'Backup function (drive-backup)', 'Paste into a new Supabase Edge Function named drive-backup.'],
   ['fn-push-alerts', 'Phone alerts function (push-alerts)', 'Paste into a new Supabase Edge Function named push-alerts. Turn “Verify JWT” off.'],
