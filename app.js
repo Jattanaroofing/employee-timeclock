@@ -25,7 +25,7 @@ const SNAP_START_LEN = history.length;   // where this visit started in the brow
 const SNAP_EMBED = SNAP_ONLY && (() => { try { return window.parent !== window && !!window.parent.IncSnapora; } catch { return false; } })();
 let snapTone = new URLSearchParams(location.search).get('tone') === 'light' ? 'light' : 'dark';
 if (SNAP_EMBED) document.documentElement.classList.add('snap-embed');
-const APP_VERSION = 'Update 74';   // shown at the bottom of Settings and Admin settings
+const APP_VERSION = 'Update 75';   // shown at the bottom of Settings and Admin settings
 // Shiftora is uploaded as index.html + app.js + styles.css + setup/: they must all come from the same update.
 // (GitHub can serve an older copy for up to 10 minutes right after an upload.)
 const HTML_BUILD = document.documentElement.dataset.build || '';
@@ -2063,6 +2063,84 @@ function clockHero(opts = {}) {
   return h('section', { class: `hero ${shiftState(S.dash.active_shift)} d-${design}` }, clockDial());
 }
 
+// ---------------------------------------------------------------- Update 75: "Your day" (employee home and Clock in / out)
+// Today's shifts and lunches, and this week's hours, for the signed-in person
+async function myDayData(today) {
+  const me = S.me.employee_id;
+  const ymd = today.split('-').map(Number);
+  const dow = (new Date(Date.UTC(ymd[0], ymd[1] - 1, ymd[2])).getUTCDay() + 6) % 7;   // Monday = 0
+  const weekStart = addDays(today, -dow);
+  const rows = await db(S.sb.from('shift_details').select('shift_id,work_date,clock_in_at,clock_out_at,is_active,net_minutes,hours_only,is_stat,worksite_label')
+    .eq('employee_id', me).gte('work_date', weekStart).lte('work_date', addDays(weekStart, 6)).order('clock_in_at')).catch(() => []);
+  const todayRows = rows.filter((r) => (r.work_date === today || r.is_active) && !r.hours_only);
+  const breaks = todayRows.length ? await db(S.sb.from('shift_breaks').select('shift_id,started_at,ended_at').in('shift_id', todayRows.map((r) => r.shift_id))).catch(() => []) : [];
+  return { today, weekStart, rows, todayRows, breaks };
+}
+function myDayBoard(o) {
+  const { today, weekStart, rows, todayRows, breaks, a } = o;
+  const line = h('div', { class: 'md-line' });
+  const facts = h('div', { class: 'md-facts' });
+  const weekEl = h('div', { class: 'md-week' });
+  const weekTotal = h('span', { class: 'md-week-total' });
+  const paint = () => {
+    const now = dayHour(nowServer(), today);
+    const segs = todayRows.map((r) => {
+      const live = r.is_active && a && a.shift_id === r.shift_id ? a : null;
+      const start = dayHour(r.clock_in_at, today);
+      const end = r.is_active ? (live?.clock_out_pending_at ? dayHour(live.clock_out_pending_at, today) : now) : dayHour(r.clock_out_at, today);
+      const lunches = breaks.filter((x) => x.shift_id === r.shift_id).map((x) => [dayHour(x.started_at, today), x.ended_at ? dayHour(x.ended_at, today) : now, !x.ended_at]);
+      return { start, end, live: !!r.is_active, pending: !!live?.clock_out_pending_at, lunches };
+    });
+    const from = Math.max(0, Math.min(6, ...segs.map((x) => Math.floor(x.start))));
+    const to = Math.min(24, Math.max(18, Math.ceil(now), ...segs.map((x) => Math.ceil(x.end))));
+    const span = to - from;
+    const pos = (hr) => `${((Math.min(to, Math.max(from, hr)) - from) / span * 100).toFixed(3)}%`;
+    const len = (x, y) => `${(Math.max(0, Math.min(to, y) - Math.max(from, x)) / span * 100).toFixed(3)}%`;
+    const ticks = []; for (let hr = Math.ceil(from / 3) * 3; hr <= to; hr += 3) ticks.push(hr);
+    put(line,
+      h('div', { class: 'md-track' },
+        ticks.map((hr) => h('span', { class: 'md-tick', 'data-left': pos(hr) })),
+        segs.map((sg) => h('span', { class: `md-seg ${sg.pending ? 'pending' : sg.live ? 'live' : 'done'}`, 'data-left': pos(sg.start), 'data-width': len(sg.start, sg.end) },
+          sg.lunches.map(([x, y, open]) => h('span', { class: `md-lunch${open ? ' now' : ''}`, 'data-left': `${((Math.max(x, sg.start) - sg.start) / Math.max(0.01, sg.end - sg.start) * 100).toFixed(3)}%`,
+            'data-width': `${((Math.min(y, sg.end) - Math.max(x, sg.start)) / Math.max(0.01, sg.end - sg.start) * 100).toFixed(3)}%` })))),
+        now > from && now < to ? h('span', { class: 'md-now', 'data-left': pos(now) }) : null),
+      h('div', { class: 'md-axis', 'aria-hidden': 'true' }, ticks.map((hr) => h('span', { 'data-left': pos(hr) }, hourShort(hr)))));
+    // the plain-words line under it
+    const first = todayRows[0], last = todayRows[todayRows.length - 1];
+    const lunchMin = Math.round(breaks.reduce((t, x) => t + (new Date(x.ended_at || nowServer()) - new Date(x.started_at)) / 60000, 0));
+    const fact = (label, value) => h('span', { class: 'md-fact' }, h('span', { class: 'md-fact-label' }, label), h('strong', {}, value));
+    put(facts, first ? [fact('In', fmtTime(first.clock_in_at)), fact('Lunch', lunchMin ? `${lunchMin} min` : 'none yet'),
+      last.is_active ? fact(a?.lunch_started_at && !a?.clock_out_pending_at ? 'Now' : 'Working', a?.lunch_started_at && !a?.clock_out_pending_at ? 'on lunch' : 'now') : fact('Out', fmtTime(last.clock_out_at))]
+      : h('span', { class: 'md-empty' }, a ? '' : 'Not clocked in yet today. Your day shows up here from the moment you clock in.'));
+    // this week, Monday to Sunday
+    const byDay = new Map();
+    for (const r of rows) if (!r.hours_only || r.is_stat) byDay.set(r.work_date, (byDay.get(r.work_date) || 0) + (r.is_active && a && a.shift_id === r.shift_id ? workedMs(a) / 60000 : Number(r.net_minutes) || 0));
+    const days = []; for (let i = 0; i < 7; i += 1) days.push(addDays(weekStart, i));
+    const max = Math.max(600, ...days.map((x) => byDay.get(x) || 0));
+    put(weekEl, days.map((x) => {
+      const m = byDay.get(x) || 0;
+      const isToday = x === today;
+      return h('div', { class: `md-day${isToday ? ' today' : ''}${isToday && a ? ' live' : ''}${x > today ? ' later' : ''}` },
+        h('div', { class: 'md-bar-wrap' }, h('span', { class: `md-bar${m ? ' on' : ''}`, 'data-height': m ? `${Math.max(8, Math.min(100, m / max * 100)).toFixed(1)}%` : null })),
+        h('div', { class: 'md-day-h' }, m ? `${Math.floor(m / 60)}:${String(Math.round(m % 60)).padStart(2, '0')}` : '–'),
+        h('div', { class: 'md-day-name' }, weekday(x).slice(0, 1)));
+    }));
+    weekTotal.textContent = minutesText(days.reduce((t, x) => t + (byDay.get(x) || 0), 0));
+  };
+  paint(); every(30000, paint);
+  const rate = o.rate;
+  return h('section', { class: `split-board my-day${a ? ' is-on' : ''}${o.compact ? ' compact' : ''}`, 'aria-label': 'Your day' },
+    shingles(),
+    h('div', { class: 'md-head' }, h('h2', {}, 'Your day'), h('span', { class: 'md-date' }, longDate(today))),
+    line, facts,
+    o.compact ? null : h('div', { class: 'md-figs' },
+      h('div', { class: 'md-fig' }, h('div', { class: 'md-fig-label' }, 'Today'), h('div', { class: 'md-fig-num' }, o.todayHours),
+        h('div', { class: 'md-fig-sub' }, rate ? o.todayMoney : 'no pay rate yet'), rate ? h('div', { class: 'md-fig-sub' }, `at ${money(rate)}/h`) : null),
+      h('div', { class: 'md-fig' }, h('div', { class: 'md-fig-label' }, 'This pay period'), h('div', { class: 'md-fig-num' }, o.perHours),
+        rate ? h('div', { class: 'md-fig-sub' }, o.perMoney) : null, o.pp ? h('div', { class: 'md-fig-sub' }, dateSpanShort(o.pp.period_start, o.pp.period_end)) : null)),
+    h('div', { class: 'md-week-box' }, h('div', { class: 'md-week-head' }, h('span', {}, 'This week'), weekTotal), weekEl));
+}
+
 // ---------------------------------------------------------------- home
 PAGES.home = async () => {
   await refreshDash();
@@ -2090,15 +2168,12 @@ PAGES.home = async () => {
   tick(); if (a) every(1000, tick);
   const ls = d.last_submission;
   const homeMsgs = await homeMessagesCard();
+  const day = await myDayData(d.today);
   setTimeout(fitHome, 0); setTimeout(fitHome, 450);
   return [
     clockHero(),
     h('div', { class: 'home-col' },
-    h('div', { class: 'stat-grid home-tiles' },
-      h('div', { class: 'stat' }, h('div', { class: 'stat-label' }, 'Today'), h('div', { class: 'stat-value' }, todayHours),
-        h('div', { class: 'stat-sub' }, rate ? [todayMoney, h('br'), `at ${money(rate)}/h`] : 'no wage rate set yet')),
-      h('div', { class: 'stat' }, h('div', { class: 'stat-label' }, 'This pay period'), h('div', { class: 'stat-value' }, perHours),
-        h('div', { class: 'stat-sub' }, rate ? perMoney : null, rate ? h('br') : null, pp ? dateSpanShort(pp.period_start, pp.period_end) : ''))),
+    myDayBoard({ ...day, a, rate, todayHours, todayMoney, perHours, perMoney, pp }),
     homeMsgs,
     snaporaTile(),
     ls ? h('button', { class: 'row-item home-last', type: 'button', onclick: () => submittedListSheet() },
@@ -2209,9 +2284,11 @@ PAGES.clock = async () => {
   const a = S.dash.active_shift;
   const today = await db(S.sb.from('shift_details').select('*').eq('employee_id', S.me.employee_id)
     .eq('work_date', S.dash.today).order('clock_in_at'));
+  const day = await myDayData(S.dash.today);
   return [
     pageHead('Clock in / out', `Times are recorded by the server in ${tz().replace(/_/g, ' ')}.`),
     clockHero(),
+    myDayBoard({ ...day, a, compact: true }),
     card({}, cardHead('Today', fmtYMD(S.dash.today)),
       today.length ? h('div', { class: 'list' }, today.map(shiftRow)) : empty('No shifts today yet.')),
     a ? h('p', { class: 'muted small' }, 'Worked somewhere else today? Clock out here first, then clock in at the new site — each site keeps its own hours.') : null,

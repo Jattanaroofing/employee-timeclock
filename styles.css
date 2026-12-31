@@ -2732,3 +2732,55 @@ button.sb-row:hover { background: color-mix(in srgb, var(--ink) 5%, transparent)
 .ms-bar { align-items: flex-start; }
 .ms-bar .site-sort { flex: 1 1 100%; }
 @media (min-width: 760px) { .ms-chips { flex: 1 1 auto; } .ms-bar .site-sort { flex: 0 0 auto; } }
+
+/* =====================================================================
+   Update 75 — "Your day" on the employee home and Clock in / out pages
+   One line from 6 AM to 6 PM with today's work (green), lunch (amber stripes) and now (brand), the day in words,
+   today and this pay period, and this week as seven bars.
+   ===================================================================== */
+.my-day { gap: 14px; padding: 18px 18px 16px; }
+.my-day.is-on::after { background: linear-gradient(90deg, var(--on), color-mix(in srgb, var(--on) 25%, transparent) 70%, transparent); }
+.md-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.md-head h2 { font-family: var(--font-cond); font-size: 26px; font-weight: 700; line-height: 1; }
+.md-date { color: var(--steel); font-size: 14px; font-weight: 600; text-align: right; }
+.md-line { display: grid; gap: 6px; }
+.md-track { position: relative; height: 22px; border-radius: 11px; background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.md-tick { position: absolute; top: 4px; bottom: 4px; width: 1px; background: color-mix(in srgb, var(--ink) 12%, transparent); }
+.md-seg { position: absolute; top: 0; bottom: 0; min-width: 8px; border-radius: 11px; overflow: hidden; }
+.md-seg.done { background: color-mix(in srgb, var(--ink) 28%, transparent); }
+.md-seg.live { background: linear-gradient(90deg, color-mix(in srgb, var(--on) 55%, var(--surface)), var(--on)); box-shadow: 0 6px 16px -8px color-mix(in srgb, var(--on) 90%, transparent); }
+.md-seg.pending { background: var(--brand); }
+.md-lunch { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(135deg, var(--signal) 0 6px, color-mix(in srgb, var(--signal) 60%, var(--surface)) 6px 12px); }
+.md-lunch.now { animation: rb-glow 2.4s ease-in-out infinite; }
+.md-now { position: absolute; top: -5px; bottom: -5px; width: 3px; margin-left: -1.5px; border-radius: 2px; background: var(--brand); box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 22%, transparent); }
+.md-axis { position: relative; height: 15px; font-size: 11.5px; font-weight: 600; color: var(--steel); }
+.md-axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.md-axis span:first-child { transform: none; } .md-axis span:last-child { transform: translateX(-100%); }
+.md-facts { display: flex; flex-wrap: wrap; gap: 6px 18px; min-height: 22px; align-items: baseline; }
+.md-fact { display: inline-flex; gap: 6px; align-items: baseline; font-size: 15px; }
+.md-fact-label { color: var(--steel); font-size: 13.5px; font-weight: 600; }
+.md-fact strong { font-weight: 700; font-variant-numeric: tabular-nums; }
+.md-empty { color: var(--steel); font-size: 14.5px; line-height: 1.4; }
+.md-figs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin: 0 -18px; }
+.md-fig { padding: 12px 18px; min-width: 0; }
+.md-fig + .md-fig { border-left: 1px solid var(--line); }
+.md-fig-label { font-size: 13px; font-weight: 600; color: var(--steel); }
+.md-fig-num { font-family: var(--font-cond); font-size: clamp(28px, 8vw, 34px); font-weight: 700; line-height: 1.08; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.is-on .md-fig:first-child .md-fig-num { color: color-mix(in srgb, var(--on) 85%, var(--ink)); }
+.md-fig-sub { font-size: 13px; color: var(--steel); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.md-fig-sub .live-money { color: inherit; font-weight: 600; }
+.md-week-box { display: grid; gap: 8px; }
+.md-week-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 13.5px; font-weight: 600; color: var(--steel); }
+.md-week-total { font-family: var(--font-cond); font-size: 20px; font-weight: 700; color: var(--ink); }
+.md-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.md-day { display: grid; justify-items: center; gap: 3px; min-width: 0; }
+.md-bar-wrap { position: relative; width: 100%; height: 46px; border-radius: 8px; background: color-mix(in srgb, var(--ink) 5%, transparent); overflow: hidden; display: flex; align-items: flex-end; }
+.md-bar { display: block; width: 100%; height: 0; border-radius: 8px 8px 0 0; background: color-mix(in srgb, var(--brand) 75%, var(--surface)); }
+.md-day.today .md-bar-wrap { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--brand) 55%, transparent); }
+.md-day.live .md-bar { background: linear-gradient(180deg, var(--on), color-mix(in srgb, var(--on) 60%, var(--surface))); }
+.md-day.later .md-bar-wrap { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--ink) 4%, transparent) 0 4px, transparent 4px 8px); }
+.md-day-h { font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--ink); }
+.md-day-name { font-size: 11.5px; font-weight: 700; color: var(--steel); }
+.md-day.today .md-day-name { color: var(--brand); }
+.my-day.compact .md-week-box { display: none; }
+@media (min-width: 720px) { .my-day { padding: 22px 24px 20px; } .md-figs { margin: 0 -24px; } .md-fig { padding: 14px 24px; } }
