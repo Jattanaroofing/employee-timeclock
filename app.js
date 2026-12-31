@@ -25,7 +25,7 @@ const SNAP_START_LEN = history.length;   // where this visit started in the brow
 const SNAP_EMBED = SNAP_ONLY && (() => { try { return window.parent !== window && !!window.parent.IncSnapora; } catch { return false; } })();
 let snapTone = new URLSearchParams(location.search).get('tone') === 'light' ? 'light' : 'dark';
 if (SNAP_EMBED) document.documentElement.classList.add('snap-embed');
-const APP_VERSION = 'Update 72';   // shown at the bottom of Settings and Admin settings
+const APP_VERSION = 'Update 73';   // shown at the bottom of Settings and Admin settings
 // Shiftora is uploaded as index.html + app.js + styles.css + setup/: they must all come from the same update.
 // (GitHub can serve an older copy for up to 10 minutes right after an upload.)
 const HTML_BUILD = document.documentElement.dataset.build || '';
@@ -1274,7 +1274,9 @@ function accordion(key, ...cards) {
   put(wrap, items);
   const bar = arrangeBar(key, wrap);
   const find = ACC_SEARCH[key] ? settingsSearch(key, wrap, items) : null;
-  return bar || find ? h('div', { class: 'acc-wrap' }, find, bar, wrap) : wrap;
+  if (!bar && !find) return wrap;
+  const hint = bar?.querySelector('.arrange-hint');
+  return h('div', { class: 'acc-wrap' }, h('div', { class: `acc-tools${find && bar ? ' both' : ''}` }, find, bar), hint, wrap);
 }
 // Settings pages: type a word to find the setting (sections that don't match are hidden, matches are marked)
 const ACC_SEARCH = { settings: 'Search settings', 'admin-settings': 'Search settings' };
@@ -5299,6 +5301,227 @@ function askSuggest(st, text, a, c, phrase) {
 PAGES.ask = async () => [askChatPage(false)];
 PAGES['admin/ask'] = async () => [askChatPage(true)];
 
+// ---------------------------------------------------------------- Update 73: design helpers
+// The fish-scale shingle pattern behind the big panels (a roofer's texture, in the brand colour)
+const shingles = (cls = '') => h('div', { class: `shingles ${cls}`.trim(), 'aria-hidden': 'true' });
+// 'Thursday, December 31'
+function longDate(ymd) {
+  const [y, m, d] = ymd.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-CA', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' });
+}
+// hours since local midnight of `ymd` (company time), clamped to the day
+function dayHour(ts, ymd) {
+  const t = new Date(ts);
+  const day = localYMD(t);
+  if (day < ymd) return 0;
+  if (day > ymd) return 24;
+  const p = parts(t);
+  return Number(p.hour) + Number(p.minute) / 60 + Number(p.second || 0) / 3600;
+}
+const hourLabel = (hr) => (use24h() ? `${String(hr).padStart(2, '0')}:00` : `${hr % 12 || 12} ${hr < 12 || hr === 24 ? 'AM' : 'PM'}`);
+const hourShort = (hr) => (use24h() ? String(hr).padStart(2, '0') : `${hr % 12 || 12}${hr < 12 || hr === 24 ? 'a' : 'p'}`);
+// Today on site: each person who worked today as a line from 6 AM to 6 PM (wider if needed), with their lunches
+function dayRibbon(rows, breaks, liveOf) {
+  const today = todayYMD();
+  const now = dayHour(nowServer(), today);
+  const people = new Map();
+  for (const r of rows) {
+    if (!people.has(r.employee_id)) people.set(r.employee_id, { name: r.display_name || r.full_name || 'Someone', segs: [], live: false, mins: 0 });
+    const p = people.get(r.employee_id);
+    const live = liveOf.get(r.shift_id);
+    const start = dayHour(r.clock_in_at, today);
+    const end = r.is_active ? (live?.pending_since ? dayHour(live.pending_since, today) : now) : dayHour(r.clock_out_at, today);
+    const lunches = breaks.filter((x) => x.shift_id === r.shift_id).map((x) => [dayHour(x.started_at, today), x.ended_at ? dayHour(x.ended_at, today) : now]);
+    p.segs.push({ start, end, live: !!r.is_active, pending: !!live?.pending_since, lunchNow: !!(live?.lunch_started_at && !live?.pending_since), lunches, site: r.worksite_label });
+    if (r.is_active) p.live = true;
+    p.mins += r.is_active && live ? workedMs({ clock_in_at: live.since, clock_out_pending_at: live.pending_since, lunch_started_at: live.lunch_started_at, break_minutes_closed: live.break_minutes_closed }) / 60000 : Number(r.net_minutes || 0);
+  }
+  const list = [...people.values()].sort((a, b) => (b.live - a.live) || (a.segs[0].start - b.segs[0].start));
+  const all = list.flatMap((p) => p.segs);
+  const from = Math.max(0, Math.min(6, ...all.map((x) => Math.floor(x.start))));
+  const to = Math.min(24, Math.max(18, Math.ceil(now), ...all.map((x) => Math.ceil(x.end))));
+  const span = to - from;
+  const pos = (hr) => `${((Math.min(to, Math.max(from, hr)) - from) / span * 100).toFixed(3)}%`;
+  const len = (a, b) => `${(Math.max(0, Math.min(to, b) - Math.max(from, a)) / span * 100).toFixed(3)}%`;
+  const ticks = []; for (let hr = Math.ceil(from / 2) * 2; hr <= to; hr += 2) ticks.push(hr);
+  const shown = list.slice(0, 10);
+  const head = h('div', { class: 'rb-head' }, h('h2', {}, 'Today on site'));
+  const legend = h('div', { class: 'rb-legend', 'aria-hidden': 'true' }, h('span', { class: 'lg live' }, 'Working'), h('span', { class: 'lg lunch' }, 'Lunch'), h('span', { class: 'lg done' }, 'Finished'));
+  if (!list.length) return h('div', { class: 'ribbon empty-day' }, head,
+    h('div', { class: 'rb-empty' }, h('div', { class: 'rb-empty-line' }, ticks.map((hr) => h('span', { style: null, 'data-hr': hr }))),
+      h('p', {}, 'Nobody has clocked in yet today. Each person shows up here as a line from the moment they clock in.')));
+  return h('div', { class: 'ribbon', role: 'img', 'aria-label': `Today on site: ${list.map((p) => `${p.name}, ${minutesText(p.mins)}${p.live ? ', on the clock' : ''}`).join('; ')}` },
+    head,
+    h('div', { class: 'rb-body' },
+      h('div', { class: 'rb-grid', 'aria-hidden': 'true' }, ticks.map((hr) => h('span', { class: 'rb-gridline', 'data-left': pos(hr) })),
+        now > from && now < to ? h('div', { class: 'rb-now', 'data-left': pos(now) }, h('span', { class: 'rb-now-label' }, fmtTime(nowServer()))) : null),
+      shown.map((p) => h('div', { class: `rb-row${p.live ? ' is-live' : ''}` },
+        h('div', { class: 'rb-name' }, h('span', { class: `avatar xs${p.live ? ' live' : ''}` }, initials(p.name)), h('span', { class: 'rb-first' }, p.name.split(' ')[0])),
+        h('div', { class: 'rb-track' }, p.segs.map((sg) => h('span', { class: `rb-seg ${sg.pending ? 'pending' : sg.live ? 'live' : 'done'}`, 'data-left': pos(sg.start), 'data-width': len(sg.start, sg.end), title: `${sg.site}` },
+          sg.lunches.map(([a, b2]) => h('span', { class: `rb-lunch${b2 === now && sg.lunchNow ? ' now' : ''}`, 'data-left': `${((Math.max(a, sg.start) - sg.start) / Math.max(0.01, sg.end - sg.start) * 100).toFixed(3)}%`,
+            'data-width': `${((Math.min(b2, sg.end) - Math.max(a, sg.start)) / Math.max(0.01, sg.end - sg.start) * 100).toFixed(3)}%` })),
+          sg.live && !sg.pending && !sg.lunchNow ? h('span', { class: 'rb-tip' }) : null))),
+        h('div', { class: 'rb-time' }, minutesText(p.mins))))),
+    h('div', { class: 'rb-axis', 'aria-hidden': 'true' }, ticks.map((hr) => h('span', { 'data-left': pos(hr) }, h('span', { class: 'ax-long' }, hourLabel(hr)), h('span', { class: 'ax-short' }, hourShort(hr))))),
+    h('div', { class: 'rb-foot' }, legend, list.length > shown.length ? h('a', { class: 'rb-more small', href: '#/admin/hours' }, `and ${list.length - shown.length} more in Hours`) : null));
+}
+// ---------------------------------------------------------------- Update 73: one watcher for what is added to the page
+// positions and sizes from data-left / data-width / data-height / data-color (inline styles in markup are blocked by the
+// page's security policy, so they are set here), searchable employee and job site pickers, and search bars that type
+// example searches in their placeholder
+const PLACE_SEL = '[data-left],[data-width],[data-height],[data-color]';
+function placeOne(el) {
+  if (el.dataset.left) el.style.left = el.dataset.left;
+  if (el.dataset.width) el.style.width = el.dataset.width;
+  if (el.dataset.height) el.style.height = el.dataset.height;
+  if (el.dataset.color) el.style.setProperty('--c', el.dataset.color);
+}
+function enhance(root) {
+  if (root.nodeType !== 1) return;
+  const all = (sel) => [...(root.matches(sel) ? [root] : []), ...root.querySelectorAll(sel)];
+  all(PLACE_SEL).forEach(placeOne);
+  all('select[data-search]').forEach(searchPick);
+  all('[data-filter-list]').forEach(filterList);
+  all('input[type=search]').forEach(typeHints);
+}
+new MutationObserver((muts) => { for (const m of muts) for (const n of m.addedNodes) enhance(n); })
+  .observe(document.documentElement, { childList: true, subtree: true });
+const normText = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+// A <select> marked data-search="Search employees" shows as a button; tapping it opens a list you can search.
+// The select itself stays (hidden), so its value and "change" work as before.
+function searchPick(sel) {
+  if (sel.dataset.picker) return;
+  sel.dataset.picker = '1';
+  const isSites = sel.dataset.icon === 'map';
+  const btn = h('button', { type: 'button', class: `spick ${sel.className}`.trim(), 'aria-haspopup': 'dialog' });
+  const label = () => {
+    const o = sel.options[sel.selectedIndex];
+    btn.replaceChildren(icon(isSites ? 'map' : 'users', 18), h('span', { class: 'ellipsis spick-label' }, o ? o.textContent : sel.dataset.search), h('span', { class: 'picker-caret', 'aria-hidden': 'true' }, '▾'));
+    btn.disabled = sel.disabled;
+    btn.setAttribute('aria-label', `${sel.getAttribute('aria-label') || (isSites ? 'Job site' : 'Employee')}: ${o ? o.textContent : 'none'}`);
+  };
+  const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+  Object.defineProperty(sel, 'value', { configurable: true, get() { return desc.get.call(this); }, set(v) { desc.set.call(this, v); label(); } });
+  sel.addEventListener('change', label);
+  new MutationObserver(label).observe(sel, { childList: true, attributes: true, attributeFilter: ['disabled'] });
+  sel.classList.add('spick-native');
+  sel.tabIndex = -1;
+  sel.after(btn);
+  label();
+  btn.addEventListener('click', () => {
+    const opts = [...sel.options].map((o) => ({ value: o.value, text: o.textContent, disabled: o.disabled }));
+    const sheet = openSheet({ title: sel.getAttribute('aria-label') || (isSites ? 'Job site' : 'Employee') });
+    const names = opts.filter((o) => o.value).map((o) => (isSites ? o.text.split(',')[0] : o.text.split(' ')[0]));
+    const input = h('input', { type: 'search', class: 'spick-search', placeholder: sel.dataset.search, 'aria-label': sel.dataset.search, autocomplete: 'off', enterkeyhint: 'go',
+      'data-examples': [...new Set(names)].slice(0, 6).join('|') });
+    const list = h('div', { class: 'spick-list', role: 'listbox' });
+    const choose = (o) => { if (o.value !== sel.value) { sel.value = o.value; sel.dispatchEvent(new Event('change', { bubbles: true })); } sheet.close(); };
+    const draw = () => {
+      const q = normText(input.value.trim());
+      const hits = opts.filter((o) => !q || normText(o.text).includes(q));
+      put(list, hits.length ? hits.map((o) => h('button', { type: 'button', class: `spick-row${o.value === sel.value ? ' sel' : ''}`, role: 'option', 'aria-selected': String(o.value === sel.value), disabled: o.disabled, onclick: () => choose(o) },
+        o.value ? (isSites ? h('span', { class: 'spick-ic' }, icon('map', 16)) : h('span', { class: 'avatar xs' }, initials(o.text))) : h('span', { class: 'spick-ic' }, icon(isSites ? 'map' : 'users', 16)),
+        h('span', { class: 'spick-text' }, o.text), o.value === sel.value ? icon('check', 16) : null)) : empty('No match. Try fewer letters.'));
+    };
+    input.addEventListener('input', draw);
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); list.querySelector('.spick-row:not([disabled])')?.click(); } });
+    put(sheet.body, h('div', { class: 'stack spick-sheet' }, input, list));
+    draw();
+    setTimeout(() => input.focus({ preventScroll: true }), 80);
+  });
+}
+// A list of people (checkboxes or buttons) marked data-filter-list="Search employees" gets a search bar above it
+function filterList(list) {
+  if (list.dataset.filtered) return;
+  list.dataset.filtered = '1';
+  const input = h('input', { type: 'search', class: 'list-search', placeholder: list.dataset.filterList, 'aria-label': list.dataset.filterList, autocomplete: 'off' });
+  const none = h('p', { class: 'muted small list-none', hidden: true }, 'No match. Try fewer letters.');
+  const run = () => {
+    const q = normText(input.value.trim());
+    let shown = 0;
+    [...list.children].forEach((c) => { const ok = !q || normText(c.textContent).includes(q); c.hidden = !ok; if (ok) shown += 1; });
+    none.hidden = !q || shown > 0;
+  };
+  input.addEventListener('input', run);
+  new MutationObserver(run).observe(list, { childList: true });
+  const kids = [...list.children].map((c) => normText(c.textContent).trim().split(/\s+/)[0]).filter(Boolean);
+  input.dataset.examples = [...new Set(kids)].slice(0, 5).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join('|');
+  list.before(input);
+  list.after(none);
+}
+// Search bars type example searches in their placeholder ("Search employees" … "Aman" … "Bal"), and stop while you type
+const TYPE_HINTS = new Set();
+let typeTimer = null;
+function typeHints(input) {
+  if (input.dataset.typing || !input.placeholder) return;
+  input.dataset.typing = '1';
+  const base = input.placeholder;
+  const words = [base, ...String(input.dataset.examples || '').split('|').filter(Boolean).map((w) => `${base.replace(/^Search\b/, 'Try')}: ${w}`)];
+  TYPE_HINTS.add({ input, base, words, i: 0, n: 0, dir: 1, wait: 6 });
+  if (!typeTimer) typeTimer = setInterval(tickHints, 70);
+}
+function tickHints() {
+  for (const t of TYPE_HINTS) {
+    const el = t.input;
+    if (!el.isConnected) { TYPE_HINTS.delete(t); continue; }
+    if (!motionOk() || el.value || document.activeElement === el) { if (el.placeholder !== t.base) el.placeholder = t.base; t.n = t.base.length; t.i = 0; t.dir = -1; t.wait = 20; continue; }
+    if (t.wait > 0) { t.wait -= 1; continue; }
+    const word = t.words[t.i];
+    t.n += t.dir;
+    if (t.dir > 0 && t.n >= word.length) { t.n = word.length; t.dir = -1; t.wait = 28; }
+    else if (t.dir < 0 && t.n <= 0) { t.n = 0; t.dir = 1; t.i = (t.i + 1) % t.words.length; t.wait = 5; }
+    el.placeholder = `${t.words[t.i].slice(0, Math.max(0, t.n))}${t.dir > 0 || t.wait > 0 ? '|' : ''}`;
+  }
+  if (!TYPE_HINTS.size) { clearInterval(typeTimer); typeTimer = null; }
+}
+// A board with the main figures and one bar showing how the total splits up (Job sites: hours by site; Summary: pay by person)
+const SPLIT_COLORS = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)'];
+function splitBoard({ title, sub, figs, parts, fmt, emptyText, cls = '' }) {
+  const total = parts.reduce((t, x) => t + x.value, 0);
+  const top = parts.filter((x) => x.value > 0).sort((a, b) => b.value - a.value);
+  const shown = top.slice(0, 5);
+  const rest = top.slice(5).reduce((t, x) => t + x.value, 0);
+  const segs = [...shown.map((x, i) => ({ ...x, color: SPLIT_COLORS[i] })), ...(rest > 0 ? [{ label: `${top.length - 5} more`, value: rest, color: 'var(--c0)' }] : [])];
+  const pct = (v) => (total ? v / total * 100 : 0);
+  return h('section', { class: `split-board ${cls}`.trim() },
+    shingles(),
+    h('div', { class: 'sb-head' }, h('h2', {}, title), sub ? h('p', { class: 'sb-sub' }, sub) : null),
+    h('div', { class: 'sb-figs' }, figs.map(([label, value, note, tone]) => h('div', { class: `sb-fig${tone ? ` ${tone}` : ''}` },
+      h('div', { class: 'sb-fig-label' }, label), h('div', { class: 'sb-fig-num' }, value), note ? h('div', { class: 'sb-fig-sub' }, note) : null))),
+    total > 0 ? h('div', { class: 'sb-split' },
+      h('div', { class: 'sb-bar', role: 'img', 'aria-label': segs.map((x) => `${x.label} ${fmt(x.value)}`).join(', ') },
+        segs.map((x) => h('span', { class: 'sb-seg', 'data-width': `${pct(x.value).toFixed(3)}%`, 'data-color': x.color, title: `${x.label}: ${fmt(x.value)}` }))),
+      h('ul', { class: 'sb-legend' }, segs.map((x) => h('li', { 'data-color': x.color },
+        h('span', { class: 'sb-dot', 'aria-hidden': 'true' }), h('span', { class: 'sb-name' }, x.label),
+        h('span', { class: 'sb-val' }, fmt(x.value)), h('span', { class: 'sb-pct' }, `${Math.round(pct(x.value))}%`)))))
+      : h('p', { class: 'sb-empty' }, emptyText || 'Nothing yet.'));
+}
+// Last 3 weeks of a job site, one bar per day (taller = more hours); the site's last day is on the right
+function siteSpark(x) {
+  const end = x.is_active === false ? x.last : todayYMD();
+  const byDay = new Map();
+  for (const r of x.rows) if (!r.is_stat) byDay.set(r.work_date, (byDay.get(r.work_date) || 0) + (r.is_active ? 1 : Number(r.net_minutes) || 0));
+  const days = []; for (let i = 20; i >= 0; i -= 1) days.push(addDays(end, -i));
+  const max = Math.max(480, ...days.map((d) => byDay.get(d) || 0));
+  const liveToday = x.live > 0;
+  const worked = days.filter((d) => byDay.get(d)).length;
+  return h('div', { class: 'sc-spark', role: 'img', 'aria-label': `${worked} of the last 21 days worked${x.is_active === false ? ' before it was completed' : ''}` },
+    days.map((d) => {
+      const m = byDay.get(d) || 0;
+      const isToday = d === todayYMD();
+      return h('span', { class: `sc-day${m ? ' on' : ''}${isToday && liveToday ? ' live' : ''}${weekday(d) === 'Sat' || weekday(d) === 'Sun' ? ' wknd' : ''}`,
+        'data-height': m ? `${Math.max(18, Math.min(100, m / max * 100)).toFixed(1)}%` : null, title: `${shortDay(d)}${m && !(isToday && liveToday) ? `: ${minutesText(m)}` : ''}` });
+    }));
+}
+// positions are set here (style attributes in markup would be blocked by the page's security policy)
+function placeAll(root = document) {
+  root.querySelectorAll('[data-left]').forEach((el) => { el.style.left = el.dataset.left; });
+  root.querySelectorAll('[data-width]').forEach((el) => { el.style.width = el.dataset.width; });
+  root.querySelectorAll('[data-height]').forEach((el) => { el.style.height = el.dataset.height; });
+  root.querySelectorAll('[data-color]').forEach((el) => { el.style.setProperty('--c', el.dataset.color); });
+}
+
 PAGES.admin = async () => {
   cleanReceiptTrash();
   if (S.settings?.auto_end_lunch) await rpc('run_auto_end_lunch').catch(() => {});
@@ -5321,7 +5544,7 @@ PAGES.admin = async () => {
     .lte('effective_from', todayYMD()).order('effective_from', { ascending: false })).catch(() => []) : [];
   const rateOf = (id) => Number(rateRows.find((x) => x.employee_id === id)?.hourly_rate) || 0;
   const todo = [];
-  const item = (tone, ic, title, sub, btnLabel, action, extra = null) => todo.push(h('div', { class: `todo ${tone}` },
+  const item = (tone, ic, title, sub, btnLabel, action, extra = null) => todo.push(h('div', { class: `todo ${tone}`, 'data-tone': tone },
     h('div', { class: 'todo-icon' }, icon(ic, 20)),
     h('div', { class: 'todo-main' }, h('div', { class: 'todo-title' }, title), sub ? h('div', { class: 'muted small' }, sub) : null),
     h('div', { class: 'todo-btns' }, extra,
@@ -5359,69 +5582,99 @@ PAGES.admin = async () => {
 
   const last = b?.last_success;
   const onLunch = d.clocked_in.filter((c) => c.lunch_started_at && !c.pending_since);
-  const tile = (cls, ic, label, value, sub) => h('div', { class: `board-tile ${cls}` }, h('div', { class: 'board-tile-top' }, icon(ic, 16), h('span', {}, label)),
-    h('div', { class: 'board-num mono' }, value), sub ? h('div', { class: 'board-sub' }, sub) : null);
   const mmss = (ms) => { const t = Math.max(0, Math.floor(ms / 1000)); const m = Math.floor(t / 60), s2 = t % 60; return m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}:${String(s2).padStart(2, '0')}` : `${m}:${String(s2).padStart(2, '0')}`; };
-  // longest lunch running now (ticks)
-  const lunchTileSub = h('span', { class: 'mono' });
-  if (onLunch.length) {
-    const oldest = onLunch.reduce((x, y) => (new Date(x.lunch_started_at) < new Date(y.lunch_started_at) ? x : y));
-    const u = () => { lunchTileSub.textContent = `${onLunch.length === 1 ? (oldest.name.split(' ')[0]) : 'Longest'} ${mmss(nowServer() - new Date(oldest.lunch_started_at))}`; };
-    u(); every(1000, u);
-  }
-  return [
-    h('section', { class: 'admin-board' },
-      h('div', { class: 'board-head' },
-        h('div', {}, h('h1', {}, 'Dashboard'), h('div', { class: 'board-date' }, `${weekday(todayYMD())} ${fmtYMD(todayYMD())}`)),
-        todo.length ? h('span', { class: 'board-badge' }, `${todo.length} to do`) : h('span', { class: 'board-badge ok' }, icon('check', 14), 'All caught up')),
-      h('div', { class: 'board-tiles' },
-        tile('on', 'clock', 'On the clock', String(d.clocked_in.length), `of ${d.active_employees} staff`),
-        tile(onLunch.length ? 'lunch live' : 'lunch', 'lunch', 'On lunch', String(onLunch.length), onLunch.length ? lunchTileSub : 'nobody now'),
-        tile('', 'hours', 'Hours today', minutesText(d.hours_today), 'finished shifts'),
-        tile(b?.last_run?.status === 'failed' ? 'bad time' : 'time', 'database', 'Last backup', last ? fmtTime(last.finished_at) : '—',
-          last ? (localYMD(last.finished_at) === todayYMD() ? 'today' : fmtYMD(localYMD(last.finished_at))) : 'none yet')),
-      h('div', { class: 'board-quick' },
-        h('button', { class: 'btn btn-sm', type: 'button', onclick: () => quickCompose('notice') }, icon('bell', 16), 'Send a notice'),
-        h('button', { class: 'btn btn-sm', type: 'button', onclick: () => quickCompose('schedule') }, icon('calendar', 16), 'Schedule a job'),
-        h('a', { class: 'btn btn-sm btn-ghost', href: '#/admin/schedule' }, 'Schedule', icon('forward', 14)))),
-    todo.length ? card({ class: 'todo-card' }, cardHead(`Needs your attention (${todo.length})`), h('div', { class: 'todo-list' }, todo)) : null,
-    askCard({ admin: true }),
-    await wxCard,
-    card({}, cardHead(`On the clock now (${d.clocked_in.length})`, d.clocked_in.length ? 'Lunch times count up live' : null),
-      d.clocked_in.length ? h('div', { class: 'list' }, d.clocked_in.map((c) => {
-        const workedEl = h('span', { class: 'mono' });
-        const fake = { clock_in_at: c.since, clock_out_pending_at: c.pending_since, lunch_started_at: c.lunch_started_at, break_minutes_closed: c.break_minutes_closed };
-        const lunchNow = c.lunch_started_at && !c.pending_since;
-        const lunchEl = h('span', { class: 'mono lunch-live-time' });
-        const earnEl = h('div', { class: 'live-money small on-earn' });
-        const rate = rateOf(c.employee_id);
-        const before = Math.round(Number(c.break_minutes_closed || 0));
-        const u = () => {
-          const ms = workedMs(fake);
-          workedEl.textContent = elapsedText(ms);
-          earnEl.textContent = rate ? `${money(ms / 3600000 * rate)} so far` : 'no pay rate';
-          if (lunchNow) lunchEl.textContent = mmss(nowServer() - new Date(c.lunch_started_at));
-        };
-        u(); every(1000, u);
-        return h('div', { class: `row-item static on-clock-row${lunchNow ? ' on-lunch' : ''}` },
-          h('span', { class: 'avatar sm live' }, initials(c.name)),
-          h('div', { class: 'row-main' }, h('div', { class: 'row-title' }, c.name, ' ', autoMark(autoLive.get(c.shift_id))),
-            h('div', { class: 'row-sub' }, `${c.worksite}${c.method === 'manual' ? ' (manual site)' : ''} · in at ${fmtTime(c.since)}`),
-            c.pending_since ? h('div', { class: 'row-sub strong' }, 'Clocking out')
-              : lunchNow ? h('div', { class: 'lunch-chip' }, h('span', { class: 'pulse' }), 'On lunch ', lunchEl, h('span', { class: 'lunch-since' }, ` · since ${fmtTime(c.lunch_started_at)}${before ? ` · ${before} min earlier` : ''}`))
-                : before ? h('div', { class: 'row-sub' }, `Lunch taken ${before} min`) : null),
-          h('div', { class: 'row-side' }, h('div', { class: 'row-value' }, workedEl), earnEl),
-          h('div', { class: 'on-clock-acts' },
-            c.pending_since ? null : lunchNow
-              ? h('button', { class: 'btn btn-sm', onclick: (e) => adminLunch(e, c, 'end') }, icon('lunch', 14), 'End lunch')
-              : h('button', { class: 'btn btn-sm', onclick: (e) => adminLunch(e, c, 'start') }, icon('lunch', 14), 'Start lunch'),
-            h('button', { class: 'btn btn-sm btn-out', onclick: () => adminClockOutSheet(c) }, 'Clock out')));
-      })) : empty('Nobody is clocked in.'),
-      h('div', { class: 'row gap-sm wrap-row on-clock-foot' },
-        h('button', { class: 'btn btn-sm btn-in', type: 'button', onclick: () => adminClockInSheet(d.clocked_in) }, icon('clock', 16), 'Clock someone in'))),
-    card({}, cardHead('Latest activity', null, h('a', { class: 'btn btn-sm', href: '#/admin/notifications' }, 'See all')),
-      N.items.length ? h('div', { class: 'notif-list compact' }, N.items.slice(0, 5).map(notifRow)) : empty('Nothing yet.')),
-  ];
+  // today's shifts (and anyone still on the clock from yesterday) with their lunches: the crew timeline
+  const today = todayYMD();
+  const dayRows = await db(S.sb.from('shift_details').select('shift_id,employee_id,display_name,full_name,clock_in_at,clock_out_at,is_active,net_minutes,estimated_amount,worksite_label,hours_only,is_stat')
+    .or(`work_date.eq.${today},is_active.eq.true`).eq('hours_only', false).order('clock_in_at').limit(400)).catch(() => []);
+  const dayBreaks = dayRows.length ? await db(S.sb.from('shift_breaks').select('shift_id,started_at,ended_at').in('shift_id', dayRows.map((r) => r.shift_id))).catch(() => []) : [];
+  const liveOf = new Map(d.clocked_in.map((c) => [c.shift_id, c]));
+  const doneMin = dayRows.filter((r) => !r.is_active).reduce((t, r) => t + Number(r.net_minutes || 0), 0);
+  const donePay = dayRows.filter((r) => !r.is_active).reduce((t, r) => t + Number(r.estimated_amount || 0), 0);
+
+  // the four live figures under the timeline
+  const fig = (cls, label, value, sub) => h('div', { class: `dh-fig ${cls}` }, h('div', { class: 'dh-fig-label' }, label), h('div', { class: 'dh-fig-num' }, value), sub ? h('div', { class: 'dh-fig-sub' }, sub) : null);
+  const workedEl = h('span', {}), payEl = h('span', {}), lunchSub = h('span', {});
+  const tickFigures = () => {
+    let liveMs = 0, livePay = 0;
+    for (const c of d.clocked_in) {
+      const ms = workedMs({ clock_in_at: c.since, clock_out_pending_at: c.pending_since, lunch_started_at: c.lunch_started_at, break_minutes_closed: c.break_minutes_closed });
+      liveMs += ms; livePay += ms / 3600000 * rateOf(c.employee_id);
+    }
+    workedEl.textContent = minutesText(doneMin + liveMs / 60000);
+    payEl.textContent = money(donePay + livePay);
+    if (onLunch.length) {
+      const oldest = onLunch.reduce((x, y) => (new Date(x.lunch_started_at) < new Date(y.lunch_started_at) ? x : y));
+      lunchSub.textContent = `${onLunch.length === 1 ? oldest.name.split(' ')[0] : 'Longest'} ${mmss(nowServer() - new Date(oldest.lunch_started_at))}`;
+    }
+  };
+  tickFigures(); every(1000, tickFigures);
+  const ribbonBox = h('div', { class: 'ribbon-box' });
+  const drawRibbon = () => put(ribbonBox, dayRibbon(dayRows, dayBreaks, liveOf));
+  drawRibbon(); every(30000, drawRibbon);
+
+  const hero = h('section', { class: 'admin-board dash-hero', 'aria-label': 'Today' },
+    shingles(),
+    h('div', { class: 'dh-top' },
+      h('div', { class: 'dh-title' }, h('h1', {}, 'Dashboard'), h('div', { class: 'board-date dh-date' }, longDate(today))),
+      todo.length ? h('a', { class: 'board-badge', href: '#/admin', onclick: (e) => { e.preventDefault(); document.getElementById('attention')?.scrollIntoView({ behavior: motionOk() ? 'smooth' : 'auto', block: 'start' }); } }, `${todo.length} to do`)
+        : h('span', { class: 'board-badge ok' }, icon('check', 14), 'All caught up')),
+    ribbonBox,
+    h('div', { class: 'dh-figs' },
+      fig('on', 'On the clock', h('span', {}, h('span', { class: d.clocked_in.length ? 'dh-live-dot' : 'dh-live-dot off' }), String(d.clocked_in.length)), `of ${d.active_employees} staff`),
+      fig(onLunch.length ? 'lunch live' : 'lunch', 'On lunch', String(onLunch.length), onLunch.length ? lunchSub : 'nobody now'),
+      fig('', 'Worked today', workedEl, 'everyone, so far'),
+      fig('', 'Pay today', payEl, 'gross, so far')));
+
+  const quick = h('div', { class: 'dash-quick' },
+    h('button', { class: 'dq dq-in', type: 'button', onclick: () => adminClockInSheet(d.clocked_in) }, h('span', { class: 'dq-ic' }, icon('clock', 20)), h('span', {}, 'Clock someone in')),
+    h('button', { class: 'dq', type: 'button', onclick: () => quickCompose('notice') }, h('span', { class: 'dq-ic' }, icon('bell', 20)), h('span', {}, 'Send a notice')),
+    h('button', { class: 'dq', type: 'button', onclick: () => quickCompose('schedule') }, h('span', { class: 'dq-ic' }, icon('calendar', 20)), h('span', {}, 'Schedule a job')),
+    h('a', { class: 'dq', href: '#/admin/schedule' }, h('span', { class: 'dq-ic' }, icon('forward', 20)), h('span', {}, 'Open schedule')));
+
+  const onClockCard = card({ class: 'dc-onclock' }, cardHead(`On the clock now (${d.clocked_in.length})`, d.clocked_in.length ? 'Lunch times count up live' : null),
+    d.clocked_in.length ? h('div', { class: 'list' }, d.clocked_in.map((c) => {
+      const workedEl2 = h('span', { class: 'mono' });
+      const fake = { clock_in_at: c.since, clock_out_pending_at: c.pending_since, lunch_started_at: c.lunch_started_at, break_minutes_closed: c.break_minutes_closed };
+      const lunchNow = c.lunch_started_at && !c.pending_since;
+      const lunchEl = h('span', { class: 'mono lunch-live-time' });
+      const earnEl = h('div', { class: 'live-money small on-earn' });
+      const rate = rateOf(c.employee_id);
+      const before = Math.round(Number(c.break_minutes_closed || 0));
+      const u = () => {
+        const ms = workedMs(fake);
+        workedEl2.textContent = elapsedText(ms);
+        earnEl.textContent = rate ? `${money(ms / 3600000 * rate)} so far` : 'no pay rate';
+        if (lunchNow) lunchEl.textContent = mmss(nowServer() - new Date(c.lunch_started_at));
+      };
+      u(); every(1000, u);
+      return h('div', { class: `row-item static on-clock-row${lunchNow ? ' on-lunch' : ''}` },
+        h('span', { class: 'avatar sm live' }, initials(c.name)),
+        h('div', { class: 'row-main' }, h('div', { class: 'row-title' }, c.name, ' ', autoMark(autoLive.get(c.shift_id))),
+          h('div', { class: 'row-sub' }, `${c.worksite}${c.method === 'manual' ? ' (manual site)' : ''} · in at ${fmtTime(c.since)}`),
+          c.pending_since ? h('div', { class: 'row-sub strong' }, 'Clocking out')
+            : lunchNow ? h('div', { class: 'lunch-chip' }, h('span', { class: 'pulse' }), 'On lunch ', lunchEl, h('span', { class: 'lunch-since' }, ` · since ${fmtTime(c.lunch_started_at)}${before ? ` · ${before} min earlier` : ''}`))
+              : before ? h('div', { class: 'row-sub' }, `Lunch taken ${before} min`) : null),
+        h('div', { class: 'row-side' }, h('div', { class: 'row-value' }, workedEl2), earnEl),
+        h('div', { class: 'on-clock-acts' },
+          c.pending_since ? null : lunchNow
+            ? h('button', { class: 'btn btn-sm', onclick: (e) => adminLunch(e, c, 'end') }, icon('lunch', 14), 'End lunch')
+            : h('button', { class: 'btn btn-sm', onclick: (e) => adminLunch(e, c, 'start') }, icon('lunch', 14), 'Start lunch'),
+          h('button', { class: 'btn btn-sm btn-out', onclick: () => adminClockOutSheet(c) }, 'Clock out')));
+    })) : empty('Nobody is clocked in.', h('button', { class: 'btn btn-sm btn-in', type: 'button', onclick: () => adminClockInSheet(d.clocked_in) }, icon('clock', 16), 'Clock someone in')));
+  const attention = todo.length ? card({ class: 'todo-card dc-attn', id: 'attention' },
+    h('div', { class: 'card-head' }, h('h2', {}, 'Needs your attention'), h('span', { class: 'count-pill' }, String(todo.length))), h('div', { class: 'todo-list' }, todo)) : null;
+  const activity = card({ class: 'dc-activity' }, cardHead('Latest activity', null, h('a', { class: 'btn btn-sm', href: '#/admin/notifications' }, 'See all')),
+    N.items.length ? h('div', { class: 'notif-list compact' }, N.items.slice(0, 5).map(notifRow)) : empty('Nothing yet.'));
+  const ask = askCard({ admin: true }); if (ask?.classList) ask.classList.add('dc-ask');
+  const wx = await wxCard; if (wx?.classList) wx.classList.add('dc-weather');
+  const backupLine = h('p', { class: `dash-backup${b?.last_run?.status === 'failed' ? ' bad' : ''}` }, icon('database', 14),
+    last ? `Last backup ${localYMD(last.finished_at) === today ? 'today' : fmtYMD(localYMD(last.finished_at))} at ${fmtTime(last.finished_at)}` : 'No backup yet');
+  return [hero, quick,
+    h('div', { class: 'dash-cols' },
+      h('div', { class: 'dc-main' }, onClockCard, activity),
+      h('div', { class: 'dc-side' }, attention, ask, wx)),
+    backupLine];
 };
 
 // ---------------------------------------------------------------- admin: clock in, start and end lunch for an employee
@@ -5462,6 +5715,7 @@ async function adminClockInSheet(onClock = []) {
   const reason = h('textarea', { rows: 2, maxlength: 1000, placeholder: 'Reason (optional), e.g. their phone died' });
   const siteList = pickRow(sites.map((s2) => ({ id: s2.id, title: s2.label, sub: s2.street && !s2.label.includes(s2.street) ? [s2.street, s2.locality].filter(Boolean).join(', ') : null })),
     null, (it) => { site = it.id; custom.value = ''; });
+  if (sites.length > 4) siteList.dataset.filterList = 'Search job sites';
   custom.addEventListener('input', () => { site = null; siteList.querySelectorAll('.pick').forEach((x) => x.classList.remove('sel')); });
   async function save(btn) {
     if (!who) return toast('Choose who to clock in.', 'bad');
@@ -5479,7 +5733,7 @@ async function adminClockInSheet(onClock = []) {
   }
   show(h('div', { class: 'stack' },
     h('h3', { class: 'sheet-sub' }, 'Who'),
-    pickRow(free.map((x) => ({ ...x, title: x.full_name, sub: x.job_title || null })), null, (it) => { who = it; }),
+    (() => { const l = pickRow(free.map((x) => ({ ...x, title: x.full_name, sub: x.job_title || null })), null, (it) => { who = it; }); if (free.length > 4) l.dataset.filterList = 'Search employees'; return l; })(),
     h('h3', { class: 'sheet-sub' }, 'Job site'),
     sites.length ? siteList : null,
     h('label', { class: 'field' }, h('span', {}, sites.length ? 'Or type a job site' : 'Job site'), custom),
@@ -5554,11 +5808,16 @@ PAGES['admin/summary'] = async () => {
     const paid = subs.reduce((t, x) => t + (x.status === 'paid' ? paidOf(x) : 0), 0);
     const um = unsub.reduce((t, r) => t + Number(r.net_minutes), 0);
     const ue = unsub.reduce((t, r) => t + (Number(r.estimated_amount) || 0), 0);
-    put(totals, strip([
-      [st.status === 'paid' ? 'Paid batches' : 'Batches', String(subs.length)],
-      ['Hours', minutesText(mins)],
-      st.status === 'paid' ? ['Paid', money(paid)] : ['To pay', money(due)],
-      ['Not submitted', `${minutesText(um)}`]]));
+    const perEmp = new Map();
+    for (const x of subs) { const k = x.employee_id; const v = st.status === 'paid' ? (x.status === 'paid' ? paidOf(x) : 0) : st.status === 'submitted' ? toPay(x) : Number(x.net_minutes); perEmp.set(k, (perEmp.get(k) || 0) + v); }
+    const nameOf = (id) => { const e = emps.find((y) => y.employee_id === id); return e ? e.display_name || e.full_name : 'Former employee'; };
+    put(totals, splitBoard({ cls: 'pay-board',
+      title: st.status === 'paid' ? 'Paid' : st.status === 'submitted' ? 'Waiting for payment' : 'All submitted hours',
+      sub: st.status === 'paid' ? 'What you paid, by person' : st.status === 'submitted' ? 'What you owe, by person' : 'Hours, by person',
+      figs: [st.status === 'paid' ? ['Paid', money(paid), `${subs.length} batch${subs.length === 1 ? '' : 'es'}`, 'big'] : st.status === 'submitted' ? ['To pay', money(due), `${subs.length} batch${subs.length === 1 ? '' : 'es'}`, 'big'] : ['Hours', minutesText(mins), `${subs.length} batch${subs.length === 1 ? '' : 'es'}`, 'big'],
+        ['Hours', minutesText(mins), `${perEmp.size} ${perEmp.size === 1 ? 'person' : 'people'}`], ['Not submitted yet', minutesText(um), um ? `about ${money(ue)}` : 'nothing waiting']],
+      parts: [...perEmp].map(([id, v]) => ({ label: nameOf(id), value: v })), fmt: st.status === '' ? minutesText : money,
+      emptyText: st.status === 'submitted' ? 'Nothing to pay right now.' : 'Nothing here yet.' }));
     // one line per employee
     const rows = new Map();
     const row = (id) => {
@@ -5575,11 +5834,11 @@ PAGES['admin/summary'] = async () => {
           h('td', {}, h('strong', {}, r.name), h('div', { class: 'muted small cell-sub' }, `${r.n} batch${r.n === 1 ? '' : 'es'}`),
             st.status === 'submitted' && (r.n > 1 || (r.n >= 1 && r.um > 0))
               ? h('button', { class: 'linklike small merge-btn', type: 'button', onclick: () => mergeHoursSheet(r.id, r.name, load) }, icon('swap', 14), ' Merge into one') : null),
-          h('td', { class: 'nowrap' }, minutesText(r.mins)),
-          h('td', { class: 'nowrap' }, h('strong', {}, money(st.status === 'paid' ? r.paid : r.due))),
-          h('td', { class: 'nowrap' }, r.um ? `${minutesText(r.um)} (${money(r.ue)})` : '—')))),
-        list.length > 1 ? h('tfoot', {}, h('tr', {}, h('td', {}, 'Total'), h('td', { class: 'nowrap' }, minutesText(mins)),
-          h('td', { class: 'nowrap' }, money(st.status === 'paid' ? paid : due)), h('td', { class: 'nowrap' }, um ? `${minutesText(um)} (${money(ue)})` : '—'))) : null))) : null);
+          h('td', { class: 'nowrap', 'data-label': 'Hours' }, minutesText(r.mins)),
+          h('td', { class: 'nowrap be-pay', 'data-label': st.status === 'paid' ? 'Paid' : 'To pay' }, h('strong', {}, money(st.status === 'paid' ? r.paid : r.due))),
+          h('td', { class: 'nowrap', 'data-label': 'Not submitted yet' }, r.um ? `${minutesText(r.um)} (${money(r.ue)})` : '—')))),
+        list.length > 1 ? h('tfoot', {}, h('tr', {}, h('td', {}, 'Total'), h('td', { class: 'nowrap', 'data-label': 'Hours' }, minutesText(mins)),
+          h('td', { class: 'nowrap be-pay', 'data-label': st.status === 'paid' ? 'Paid' : 'To pay' }, money(st.status === 'paid' ? paid : due)), h('td', { class: 'nowrap', 'data-label': 'Not submitted yet' }, um ? `${minutesText(um)} (${money(ue)})` : '—'))) : null))) : null);
     put(out, ...(subs.length ? subs.map(summaryCard) : [empty(st.status === 'submitted' ? 'No submitted hours are waiting for payment.' : 'Nothing here yet.')]));
   };
   [['submitted', 'Waiting for payment'], ['paid', 'Paid'], ['', 'All']].forEach(([v, l]) =>
@@ -5590,7 +5849,7 @@ PAGES['admin/summary'] = async () => {
     if (ids?.length) peopleSummarySheet(ids, emps);
   } }, icon('summary', 18), 'Detailed summary');
   return [pageHead('Summary', 'Hours your employees submitted. Choose employees to see just their hours and what you owe them.'), summaryTabs('admin/summary'),
-    h('div', { class: 'filters' }, seg, picker, detail), totals, byEmp, out];
+    h('div', { class: 'filters sum-filters' }, seg, picker, detail), totals, byEmp, out];
 };
 
 // Button that opens a checklist of employees. `picked` is a Set of employee ids (empty = everyone).
@@ -5860,7 +6119,7 @@ PAGES['admin/hours'] = async () => {
   const sites = await db(S.sb.from('worksites').select('id,label,source,is_active').order('label'));
   const presets = await rangePresets();
   const st = { preset: presets[0][0], from: presets[0][1], to: presets[0][2] };
-  const empSel = h('select', { 'aria-label': 'Employee' }, empOptions(emps)); empSel.value = AF.employee || ''; AF.employee = '';
+  const empSel = h('select', { 'aria-label': 'Employee', 'data-search': 'Search employees' }, empOptions(emps)); empSel.value = AF.employee || ''; AF.employee = '';
   const street = h('input', { type: 'search', placeholder: 'Street or site', 'aria-label': 'Street' });
   const stSel = h('select', { 'aria-label': 'Status' }, [['', 'All shifts'], ['active', 'On the clock'], ['review', 'Needs review'], ['corrected', 'Corrected'],
     ['manual', 'Manual / unverified site'], ['open', 'Draft (not submitted)'], ['submitted', 'Submitted'], ['under_review', 'Under review'], ['returned', 'Returned'], ['approved', 'Approved']]
@@ -6374,9 +6633,9 @@ PAGES['admin/groups'] = async () => {
     const t = todayYMD();
     const range = h('select', { 'aria-label': 'Days', class: 'safe-range' }, [['0', 'Today'], ['6', 'Last 7 days'], ['29', 'Last 30 days'], ['364', 'Last year']].map(([v, l]) => h('option', { value: v }, l)));
     range.value = AF.safeRange || '6';
-    const who = h('select', { 'aria-label': 'Employee' }, h('option', { value: '' }, 'Everyone'), emps.map((e) => h('option', { value: e.employee_id }, e.display_name || e.full_name)));
+    const who = h('select', { 'data-search': 'Search employees', 'aria-label': 'Employee' }, h('option', { value: '' }, 'Everyone'), emps.map((e) => h('option', { value: e.employee_id }, e.display_name || e.full_name)));
     const sites = await db(S.sb.from('worksites').select('id,label').order('label')).catch(() => []);
-    const where = h('select', { 'aria-label': 'Job site' }, h('option', { value: '' }, 'All job sites'), sites.map((s) => h('option', { value: s.id }, s.label)));
+    const where = h('select', { 'aria-label': 'Job site', 'data-search': 'Search job sites', 'data-icon': 'map' }, h('option', { value: '' }, 'All job sites'), sites.map((s) => h('option', { value: s.id }, s.label)));
     const box = h('div', { class: 'stack' });
     const load = () => { AF.safeRange = range.value; safetyList(box, { from: addDays(t, -Number(range.value)), to: t, employee: who.value || null, worksite: where.value || null }); };
     [range, who, where].forEach((el) => el.addEventListener('change', load));
@@ -6411,8 +6670,12 @@ PAGES['admin/groups'] = async () => {
       AF.jobStatus = statusSel.value;
       const list = sortSites(sites.filter((x) => (!q || x.label.toLowerCase().includes(q))
         && (statusSel.value === 'all' || x.is_active === undefined || (statusSel.value === 'active') === !!x.is_active)), sortSel.value);
-      put(totals, strip([['Job sites', String(list.length)], ['Hours', minutesText(list.reduce((t, x) => t + x.net, 0))],
-        ['Est. cost', money(list.reduce((t, x) => t + x.est, 0))]]));
+      const hrs = list.reduce((t, x) => t + x.net, 0), cost = list.reduce((t, x) => t + x.est + (x.receiptsTotal || 0), 0);
+      put(totals, splitBoard({ title: yearSel.value === 'all' ? 'Every year' : `${yearSel.value}${Number(yearSel.value) === thisYear ? ' so far' : ''}`,
+        sub: 'Where the hours went',
+        figs: [['Job sites', String(list.length), `${list.filter((x) => x.is_active).length} active`], ['Hours', minutesText(hrs), `${new Set(list.flatMap((x) => [...x.people.keys()])).size} people`],
+          ['Cost', money(cost), 'wages and receipts'], ['On the clock', String(list.reduce((t, x) => t + x.live, 0)), list.some((x) => x.live) ? 'right now' : 'nobody now', list.some((x) => x.live) ? 'live' : '']],
+        parts: list.map((x) => ({ label: x.label.split(',')[0], value: x.net })), fmt: minutesText, emptyText: 'No hours in this view yet.' }));
       put(out, ...(list.length ? list.map((x) => siteCard(x, load)) : [empty(sites.length ? 'No job sites match.' : yearSel.value === 'all' ? 'No hours at any site yet.' : `No hours at any site in ${yearSel.value}. Choose another year above.`)]));
     };
     const load = async () => {
@@ -6455,8 +6718,10 @@ PAGES['admin/groups'] = async () => {
       const list = sortSites(sites.filter((x) => (!q || `${x.label} ${x.street || ''} ${x.locality || ''}`.toLowerCase().includes(q))
         && (filt.value === 'all' || (filt.value === 'active' && x.is_active) || (filt.value === 'off' && !x.is_active) || (filt.value === 'unverified' && x.source === 'employee_manual'))),
       sortSel.value, (x) => stats.get(x.id));
-      put(totals, strip([['Sites', String(list.length)], ['Active', String(list.filter((x) => x.is_active).length)],
-        ['Hours', minutesText(list.reduce((n, x) => n + (stats.get(x.id)?.net || 0), 0))]]));
+      put(totals, splitBoard({ title: 'All job sites', sub: 'Hours at each site, every year',
+        figs: [['Sites', String(list.length)], ['Active', String(list.filter((x) => x.is_active).length), null, 'live'], ['Completed', String(list.filter((x) => !x.is_active).length)],
+          ['Hours', minutesText(list.reduce((n, x) => n + (stats.get(x.id)?.net || 0), 0))]],
+        parts: list.map((x) => ({ label: x.label.split(',')[0], value: stats.get(x.id)?.net || 0 })), fmt: minutesText, emptyText: 'No hours at these sites yet.', cls: 'compact' }));
       put(out, ...(list.length ? list.map((x) => manageSiteCard(x, stats.get(x.id), () => show('sites'))) : [empty(sites.length ? 'No sites match.' : 'No sites yet. Add one with the button above.')]));
     };
     search.addEventListener('input', draw); filt.addEventListener('change', draw); sortSel.addEventListener('change', draw);
@@ -6492,7 +6757,7 @@ function siteStatusButton(x, refresh) {
 function manageSiteCard(x, st, refresh) {
   const people = st ? [...st.people.values()].sort((a, b) => b.net - a.net) : [];
   const open = () => (st ? siteSheet(st) : editSiteSheet(x, refresh));
-  return h('div', { class: `site-card manage${x.is_active ? '' : ' is-off'}` },
+  return h('div', { class: `site-card manage sc2${x.is_active ? ' is-on' : ' is-off'}${st?.live ? ' has-live' : ''}` },
     h('button', { class: 'site-open', type: 'button', onclick: open },
       h('div', { class: 'site-top' },
         h('div', { class: 'site-icon' }, icon('map', 20)),
@@ -6777,20 +7042,22 @@ function siteCard(x, refresh) {
   const people = [...x.people.values()].sort((a, b) => b.net - a.net);
   const parts = [x.open ? `${minutesText(x.open)} not submitted` : null, x.waiting ? `${minutesText(x.waiting)} submitted` : null, x.paid ? `${minutesText(x.paid)} paid` : null].filter(Boolean);
   const known = x.is_active !== undefined;
-  return h('div', { class: `site-card job-card${known && !x.is_active ? ' is-off' : ''}` },
+  const state = !known ? '' : x.is_active ? ' is-on' : ' is-off';
+  return h('div', { class: `site-card job-card sc2${state}${x.live ? ' has-live' : ''}` },
     h('button', { class: 'site-open', type: 'button', onclick: () => siteSheet(x) },
-      h('div', { class: 'site-top' },
-        h('div', { class: 'site-icon' }, icon('map', 20)),
-        h('div', { class: 'site-main' }, h('div', { class: 'site-name' }, x.label),
-          h('div', { class: 'muted small' }, `${daysText(x.days.size)} · ${dateSpan(x.first, x.last)}`),
+      h('div', { class: 'sc-head' },
+        h('div', { class: 'site-main' },
+          h('div', { class: 'site-name' }, x.label),
+          h('div', { class: 'sc-when' }, `${daysText(x.days.size)} · ${dateSpan(x.first, x.last)}`),
           createdText(x) ? h('div', { class: 'muted small site-created' }, icon('calendar', 12), createdText(x)) : null),
-        h('div', { class: 'site-hours' }, h('div', { class: 'site-hours-num' }, minutesText(x.net)), h('div', { class: 'muted small' }, money(x.est)))),
+        h('div', { class: 'site-hours' }, h('div', { class: 'site-hours-num' }, minutesText(x.net)), h('div', { class: 'sc-cost' }, money(x.est)))),
+      siteSpark(x),
       h('div', { class: 'site-people' },
         h('div', { class: 'avatars' }, people.slice(0, 5).map((p) => h('span', { class: `avatar sm${p.live ? ' live' : ''}`, title: p.name }, initials(p.name))),
           people.length > 5 ? h('span', { class: 'avatar sm more' }, `+${people.length - 5}`) : null),
-        h('span', { class: 'small' }, `${people.length} ${people.length === 1 ? 'person' : 'people'}`),
+        h('span', { class: 'small sc-crew' }, `${people.length} ${people.length === 1 ? 'person' : 'people'}`),
         x.live ? h('span', { class: 'on-pill small' }, h('span', { class: 'pulse' }), `${x.live} on the clock`) : null),
-      parts.length ? h('div', { class: 'muted small' }, parts.join(' · ')) : null,
+      parts.length ? h('div', { class: 'sc-parts small' }, parts.join(' · ')) : null,
       x.receiptsTotal ? h('div', { class: 'small site-receipts' }, icon('wallet', 14), ` Receipts ${money(x.receiptsTotal)} · total cost ${money(x.est + x.receiptsTotal)}`) : null,
       h('div', { class: 'site-tags' }, known ? siteStatusTag(x) : null,
         x.source === 'employee_manual' ? h('span', { class: 'tag warn' }, 'Typed by an employee – unverified') : null)),
@@ -6853,7 +7120,7 @@ PAGES['admin/reports'] = async () => {
   const stSel = h('select', { 'aria-label': 'Status' }, [['action', 'Needs action'], ['', 'All'], ['submitted', 'Submitted'], ['under_review', 'Under review'],
     ['returned', 'Returned'], ['approved', 'Approved'], ['flagged', 'Flagged'], ['changed', 'Changed after submission']].map(([v, l]) => h('option', { value: v }, l)));
   const paySel = h('select', { 'aria-label': 'Payment' }, [['', 'Any payment status'], ['unpaid', 'Unpaid'], ['partially_paid', 'Partially paid'], ['paid', 'Paid']].map(([v, l]) => h('option', { value: v }, l)));
-  const empSel = h('select', { 'aria-label': 'Employee' }, empOptions(emps));
+  const empSel = h('select', { 'aria-label': 'Employee', 'data-search': 'Search employees' }, empOptions(emps));
   const out = h('div', { class: 'list' });
   const load = async () => {
     let q = S.sb.from('report_details').select('*');
@@ -6973,7 +7240,7 @@ PAGES['admin/pay'] = async () => {
 PAGES['admin/notes'] = async () => {
   const emps = await employeeList();
   const names = Object.fromEntries(emps.map((e) => [e.employee_id, e.display_name || e.full_name]));
-  const empSel = h('select', { 'aria-label': 'Employee' }, empOptions(emps));
+  const empSel = h('select', { 'aria-label': 'Employee', 'data-search': 'Search employees' }, empOptions(emps));
   const search = h('input', { type: 'search', placeholder: 'Search notes' });
   const arch = h('select', {}, h('option', { value: 'no' }, 'Hide archived'), h('option', { value: 'all' }, 'Include archived'));
   const out = h('div', { class: 'cards' });
@@ -7009,7 +7276,7 @@ PAGES['admin/audit'] = async () => {
   const tables = ['', 'shifts', 'shift_revisions', 'reports', 'payments', 'wage_rates', 'employees', 'employee_access', 'employee_google_accounts',
     'notes', 'correction_requests', 'work_groups', 'worksites', 'company_settings', 'restore_runs', 'access_requests'];
   const tSel = h('select', { 'aria-label': 'Table' }, tables.map((t) => h('option', { value: t }, t ? t.replace(/_/g, ' ') : 'All records')));
-  const actor = h('select', { 'aria-label': 'Who' }, empOptions(emps, 'Anyone'));
+  const actor = h('select', { 'aria-label': 'Who', 'data-search': 'Search employees' }, empOptions(emps, 'Anyone'));
   const action = h('input', { type: 'search', placeholder: 'Action contains…' });
   const out = h('div', { class: 'list' });
   let page = 0;
@@ -10161,7 +10428,7 @@ async function composeSheet(ctx, { kind, msg = null, date = null, prefill = null
   const t = todayYMD();
   const dateEl = h('input', { type: 'date', class: 'cm-date', min: t, value: msg?.work_date || date || addDays(t, 1) });
   const timeEl = h('input', { type: 'time', class: 'cm-time', value: msg?.start_time || (isS && !msg ? '07:00' : '') });
-  const siteEl = h('select', { class: 'cm-site' }, h('option', { value: '' }, 'No job site'),
+  const siteEl = h('select', { class: 'cm-site', 'aria-label': 'Job site', 'data-search': 'Search job sites', 'data-icon': 'map' }, h('option', { value: '' }, 'No job site'),
     ctx.sites.filter((s) => s.is_active || s.id === msg?.worksite_id).map((s) => h('option', { value: s.id }, s.label)));
   if (msg?.worksite_id) siteEl.value = msg.worksite_id;
   const titleEl = h('input', { type: 'text', class: 'cm-title', maxlength: 140, value: msg?.title || '' });
@@ -10169,7 +10436,7 @@ async function composeSheet(ctx, { kind, msg = null, date = null, prefill = null
   const askEl = h('input', { type: 'checkbox', class: 'cm-ask' }); askEl.checked = msg ? msg.ask_confirm : true;
   // people
   const chosen = new Set(msg ? msg.people.map((p) => p.employee_id) : []);
-  const pick = h('div', { class: 'cm-people' });
+  const pick = h('div', { class: 'cm-people', 'data-filter-list': 'Search employees' });
   const countEl = h('span', { class: 'muted small cm-count' });
   const quick = h('div', { class: 'cm-quick row gap-sm wrap-row' });
   const offFor = (id) => ctx.board.time_off.find((x) => x.employee_id === id && x.status === 'approved' && isS && offOn(x, dateEl.value));
@@ -10306,7 +10573,7 @@ function decideTimeOffSheet(x) {
 function addTimeOffSheet(ctx) {
   const reqId = uuid();
   const sheet = openSheet({ title: 'Add time off', wide: true });
-  const emp = h('select', { class: 'to-emp' }, ctx.emps.map((e) => h('option', { value: e.employee_id }, e.display_name || e.full_name)));
+  const emp = h('select', { 'data-search': 'Search employees', class: 'to-emp' }, ctx.emps.map((e) => h('option', { value: e.employee_id }, e.display_name || e.full_name)));
   const tell = h('input', { type: 'checkbox', checked: true });
   const f = timeOffFields({ withEmployee: fieldOf('Employee', emp) });
   const btn = h('button', { class: 'btn btn-primary', type: 'submit' }, 'Add time off');
@@ -10850,8 +11117,8 @@ async function addReceiptSheet({ forEmployee = null, emps = null } = {}) {
   const cat = h('select', { class: 'rc-cat' }, EXP_CATS.map(([v, l]) => h('option', { value: v }, l)));
   const vendor = h('input', { type: 'text', maxlength: 120, class: 'rc-vendor', placeholder: 'e.g. Home Depot' });
   const note = h('textarea', { rows: 2, maxlength: 1000, placeholder: 'Optional, e.g. drip edge for the north side' });
-  const site = h('select', { class: 'rc-site' }, h('option', { value: '' }, 'No job site'));
-  const who = emps ? h('select', { class: 'rc-who' }, emps.map((e) => h('option', { value: e.employee_id }, e.display_name || e.full_name))) : null;
+  const site = h('select', { class: 'rc-site', 'aria-label': 'Job site', 'data-search': 'Search job sites', 'data-icon': 'map' }, h('option', { value: '' }, 'No job site'));
+  const who = emps ? h('select', { 'data-search': 'Search employees', class: 'rc-who' }, emps.map((e) => h('option', { value: e.employee_id }, e.display_name || e.full_name))) : null;
   // job sites: everywhere for administrators; for employees, where they worked lately
   (async () => {
     try {
@@ -10917,7 +11184,7 @@ PAGES['admin/expenses'] = async () => {
   const pend = all.filter((x) => x.status === 'pending'), owe = all.filter((x) => x.status === 'approved');
   const seg = h('div', { class: 'seg', role: 'tablist' }, [['pending', `Waiting (${pend.length})`], ['approved', `To repay (${owe.length})`], ['paid', 'Repaid'], ['declined', 'Declined'], ['', 'All']]
     .map(([v, l]) => h('button', { role: 'tab', type: 'button', 'aria-selected': String(EXF.status === v), onclick: () => { EXF.status = v; route(); } }, l)));
-  const who = h('select', { 'aria-label': 'Employee' }, h('option', { value: '' }, 'Everyone'), emps.map((e) => h('option', { value: e.employee_id }, e.display_name || e.full_name)));
+  const who = h('select', { 'data-search': 'Search employees', 'aria-label': 'Employee' }, h('option', { value: '' }, 'Everyone'), emps.map((e) => h('option', { value: e.employee_id }, e.display_name || e.full_name)));
   who.value = EXF.emp; who.addEventListener('change', () => { EXF.emp = who.value; route(); });
   const row = (x) => h('button', { class: 'row-item rc-row', type: 'button', onclick: () => decideExpenseSheet(x, sites) },
     h('div', { class: 'rc-ic' }, icon('wallet', 18)),
@@ -10948,7 +11215,7 @@ PAGES['admin/expenses'] = async () => {
 function decideExpenseSheet(x, sites = []) {
   const sheet = openSheet({ title: `${x.name}: ${exTitle(x)}`, wide: true });
   const amount = h('input', { type: 'text', inputmode: 'decimal', class: 'rc-amount', value: Number(x.amount).toFixed(2) });
-  const site = h('select', { class: 'rc-site' }, h('option', { value: '' }, 'No job site'), sites.map((s) => h('option', { value: s.id }, s.label)));
+  const site = h('select', { class: 'rc-site', 'aria-label': 'Job site', 'data-search': 'Search job sites', 'data-icon': 'map' }, h('option', { value: '' }, 'No job site'), sites.map((s) => h('option', { value: s.id }, s.label)));
   site.value = x.worksite_id || '';
   const note = h('textarea', { rows: 2, maxlength: 1000, placeholder: 'Optional answer, e.g. thanks' });
   const decide = async (yes, b) => {
@@ -11218,7 +11485,7 @@ async function pickPeopleSheet(emps, preset = []) {
     let done = false;
     const sheet = openSheet({ title: 'Choose employees', onClose: () => { if (!done) resolve(null); } });
     const picked = new Set(preset);
-    const list = h('div', { class: 'cm-people' });
+    const list = h('div', { class: 'cm-people', 'data-filter-list': 'Search employees' });
     const draw = () => put(list, emps.map((e) => h('label', { class: 'cm-person' },
       h('input', { type: 'checkbox', checked: picked.has(e.employee_id), onchange: (ev) => { if (ev.target.checked) picked.add(e.employee_id); else picked.delete(e.employee_id); } }),
       h('span', { class: 'avatar sm' }, initials(e.display_name || e.full_name)), h('span', { class: 'cm-pname' }, e.display_name || e.full_name))));
@@ -11632,7 +11899,7 @@ async function autoClockSheet(e) {
 
   // --- with another employee
   const fOn = h('input', { type: 'checkbox', class: 'ac-follow-on' }); fOn.checked = !!r.follow_enabled;
-  const fWho = h('select', { class: 'ac-follow' }, h('option', { value: '' }, 'Choose an employee'),
+  const fWho = h('select', { class: 'ac-follow', 'aria-label': 'Employee', 'data-search': 'Search employees' }, h('option', { value: '' }, 'Choose an employee'),
     others.map((x) => h('option', { value: x.employee_id }, x.display_name || x.full_name)));
   fWho.value = r.follow_employee_id && others.some((x) => x.employee_id === r.follow_employee_id) ? r.follow_employee_id : '';
   const fBody = h('div', { class: 'stack ac-body' },
@@ -11761,7 +12028,7 @@ async function myPaystubsCard() {
 PAGES['admin/paystubs'] = async () => {
   const emps = (await employeeList()).filter((e) => e.role !== 'admin' || e.current_rate);
   const year = String(new Date().getFullYear());
-  const empSel = h('select', { 'aria-label': 'Employee' }, h('option', { value: '' }, 'All employees'), emps.map((e) => h('option', { value: e.employee_id }, e.display_name || e.full_name)));
+  const empSel = h('select', { 'data-search': 'Search employees', 'aria-label': 'Employee' }, h('option', { value: '' }, 'All employees'), emps.map((e) => h('option', { value: e.employee_id }, e.display_name || e.full_name)));
   const yearSel = h('select', { 'aria-label': 'Year' }, [0, 1, 2, 3, 4].map((i) => h('option', { value: String(Number(year) - i) }, String(Number(year) - i))));
   const out = h('div', { class: 'list' }, h('div', { class: 'spinner' }));
   let ready = true;
@@ -11800,7 +12067,7 @@ async function newPaystubSheet(emps, preselect, reload) {
   const t = todayYMD();
   let range = { from: `${t.slice(0, 8)}01`, to: t };
   try { const pr = (await rangePresets()).filter(Boolean).find(([l]) => /last pay period/i.test(l)); if (pr) range = { from: pr[1], to: pr[2] }; } catch { /* this month */ }
-  const emp = h('select', { class: 'ps-emp' }, h('option', { value: '' }, 'Choose the employee'), emps.map((e) => h('option', { value: e.employee_id }, e.display_name || e.full_name)));
+  const emp = h('select', { 'data-search': 'Search employees', class: 'ps-emp' }, h('option', { value: '' }, 'Choose the employee'), emps.map((e) => h('option', { value: e.employee_id }, e.display_name || e.full_name)));
   emp.value = preselect || '';
   const from = h('input', { type: 'date', class: 'ps-from', value: range.from });
   const to = h('input', { type: 'date', class: 'ps-to', value: range.to });
@@ -12276,7 +12543,7 @@ async function adminExportSheet(pre = {}) {
   if (pre.from) per.value = 'custom';
   per.addEventListener('change', () => { if (per.value !== 'custom') { const [a, b] = per.value.split('|'); from.value = a; to.value = b; } });
   [from, to].forEach((x) => x.addEventListener('change', () => { per.value = 'custom'; }));
-  const emp = h('select', {}, empOptions(emps)); emp.value = pre.employee || '';
+  const emp = h('select', { 'aria-label': 'Employee', 'data-search': 'Search employees' }, empOptions(emps)); emp.value = pre.employee || '';
   const site = h('input', { type: 'search', placeholder: 'Any worksite' });
   const status = h('select', {}, [['', 'Any report status'], ['submitted', 'Submitted'], ['under_review', 'Under review'], ['returned', 'Returned'], ['approved', 'Approved']].map(([v, l]) => h('option', { value: v }, l)));
   const yearSel = h('select', { 'aria-label': 'Year' }, years.map((y) => h('option', { value: y }, String(y))));
@@ -12963,7 +13230,7 @@ function fvFilters({ emp = true, search = true, placeholder = 'Search' } = {}) {
   const ysel = h('select', { 'aria-label': 'Year' }, h('option', { value: 'all' }, 'All years in the file'), years.map((y) => h('option', { value: y }, y)));
   ysel.value = years.includes(FV.year) ? FV.year : 'all';
   ysel.addEventListener('change', () => { FV.year = ysel.value; fvDraw(); });
-  const esel = h('select', { 'aria-label': 'Employee' }, h('option', { value: '' }, 'All employees'),
+  const esel = h('select', { 'data-search': 'Search employees', 'aria-label': 'Employee' }, h('option', { value: '' }, 'All employees'),
     [...ix.emps.values()].sort((a, b) => fvName(ix, a.id).localeCompare(fvName(ix, b.id))).map((e) => h('option', { value: e.id }, fvName(ix, e.id))));
   esel.value = FV.emp;
   esel.addEventListener('change', () => { FV.emp = esel.value; fvDraw(); });
