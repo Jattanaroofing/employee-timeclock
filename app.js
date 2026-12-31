@@ -25,7 +25,7 @@ const SNAP_START_LEN = history.length;   // where this visit started in the brow
 const SNAP_EMBED = SNAP_ONLY && (() => { try { return window.parent !== window && !!window.parent.IncSnapora; } catch { return false; } })();
 let snapTone = new URLSearchParams(location.search).get('tone') === 'light' ? 'light' : 'dark';
 if (SNAP_EMBED) document.documentElement.classList.add('snap-embed');
-const APP_VERSION = 'Update 75';   // shown at the bottom of Settings and Admin settings
+const APP_VERSION = 'Update 76';   // shown at the bottom of Settings and Admin settings
 // Shiftora is uploaded as index.html + app.js + styles.css + setup/: they must all come from the same update.
 // (GitHub can serve an older copy for up to 10 minutes right after an upload.)
 const HTML_BUILD = document.documentElement.dataset.build || '';
@@ -2129,7 +2129,7 @@ function myDayBoard(o) {
   };
   paint(); every(30000, paint);
   const rate = o.rate;
-  return h('section', { class: `split-board my-day${a ? ' is-on' : ''}${o.compact ? ' compact' : ''}`, 'aria-label': 'Your day' },
+  return h('section', { class: `split-board my-day${a ? ' is-on' : ''}${o.compact ? ' compact' : ''}${o.week ? ' with-week' : ''}${o.bold ? ' bold' : ''}`, 'aria-label': 'Your day' },
     shingles(),
     h('div', { class: 'md-head' }, h('h2', {}, 'Your day'), h('span', { class: 'md-date' }, longDate(today))),
     line, facts,
@@ -2139,6 +2139,156 @@ function myDayBoard(o) {
       h('div', { class: 'md-fig' }, h('div', { class: 'md-fig-label' }, 'This pay period'), h('div', { class: 'md-fig-num' }, o.perHours),
         rate ? h('div', { class: 'md-fig-sub' }, o.perMoney) : null, o.pp ? h('div', { class: 'md-fig-sub' }, dateSpanShort(o.pp.period_start, o.pp.period_end)) : null)),
     h('div', { class: 'md-week-box' }, h('div', { class: 'md-week-head' }, h('span', {}, 'This week'), weekTotal), weekEl));
+}
+
+// ---------------------------------------------------------------- Update 76: three home screens
+// shift = the big clock screen (default), bold = the clock with bold cards, simple = just the essentials.
+// The administrator picks the one employees get (Admin settings → Employee home screen); anyone can pick their own
+// in Settings (saved on their phone).
+const HOME_STYLES = [
+  ['shift', 'Shift screen', 'A big glowing Clock in button, a ring that fills as the shift goes, the job site in big letters'],
+  ['bold', 'Bold', 'The clock design you choose, with bright, colourful cards that move'],
+  ['simple', 'Simple', 'Just the essentials: the time, one big button, today’s hours'],
+];
+function homeStyle() {
+  let mine = null;
+  try { mine = localStorage.getItem('tc.homeStyle'); } catch { /* private mode */ }
+  if (HOME_STYLES.some(([v]) => v === mine)) return mine;
+  const co = S.settings?.employee_home_style;
+  return HOME_STYLES.some(([v]) => v === co) ? co : 'shift';
+}
+// The next step is the big button: Clock in → Start lunch → End lunch → Clock out (same as the classic clock)
+function shiftActions(a, state) {
+  const b = (cls, label, ic, fn) => h('button', { class: `sa-btn ${cls}`, type: 'button', onclick: fn }, ic ? icon(ic, 20) : null, h('span', {}, label));
+  if (state === 'off') return [b('main in', 'Clock in', 'clock', startClockIn)];
+  if (state === 'pending') return [b('main out', 'Finish clock-out', 'check', startClockOut), b('alt', 'Keep working', 'forward', cancelClockOut)];
+  if (state === 'lunch') return [b('main lunch', 'End lunch', 'lunch', endLunch), b('alt', 'Clock out', null, startClockOut)];
+  if (!lunchTaken(a)) return [b('main lunch', 'Start lunch', 'lunch', startLunch), b('alt out-alt', 'Clock out', null, startClockOut)];
+  return [b('main out', 'Clock out', null, startClockOut), b('alt', 'Start lunch', 'lunch', startLunch)];
+}
+// a lunch past the company limit is ended by the server at exactly the limit; the screen then refreshes
+function lunchLimitMs() { const cs = S.settings || {}; return cs.auto_end_lunch ? Number(cs.auto_end_lunch_minutes) * 60000 : 0; }
+function watchLunch(a, now) {
+  const limit = lunchLimitMs();
+  if (!a?.lunch_started_at || a.clock_out_pending_at || !limit || shiftStage.ending) return;
+  if (now - new Date(a.lunch_started_at) >= limit) {
+    shiftStage.ending = true;
+    rpc('run_auto_end_lunch').catch(() => {}).finally(() => { shiftStage.ending = false; route(); });
+  }
+}
+const nowParts = () => { const p = parts(nowServer()); const hr = Number(p.hour), mi = Number(p.minute);
+  return { p, hr, mi, se: Number(p.second), hm: use24h() ? `${String(hr).padStart(2, '0')}:${String(mi).padStart(2, '0')}` : `${hr % 12 || 12}:${String(mi).padStart(2, '0')}`, ampm: use24h() ? '' : (hr < 12 ? 'AM' : 'PM') }; };
+const splitElapsed = (ms) => { const t = Math.max(0, Math.floor(ms / 1000)); return [`${Math.floor(t / 3600)}:${String(Math.floor(t / 60) % 60).padStart(2, '0')}`, `:${String(t % 60).padStart(2, '0')}`]; };
+let stageSeq = 0;
+// The Shift screen: one stage that changes with the shift. Not clocked in: the time and a big glowing Clock in
+// button. Working: the job site in big letters and a ring that fills toward a full day. Lunch: an amber ring that
+// fills toward the lunch time. figs: [label, valueNode, subNode] shown along the bottom.
+function shiftStage(figs = []) {
+  const a = S.dash?.active_shift, state = shiftState(a);
+  if (S.settings?.location_mode !== 'manual_only' || S.settings?.require_clock_out_location !== false) warmLocation();
+  const day = (Number(S.settings?.daily_ot_after_hours) || 8) * 3600000;
+  const R = 118, C = 2 * Math.PI * R, R2 = 132, C2 = 2 * Math.PI * R2;
+  const gid = `ssg${++stageSeq}`;
+  const arc = s('circle', { cx: 150, cy: 150, r: R, class: 'ss-arc', fill: 'none', stroke: `url(#${gid})`, 'stroke-width': 14, 'stroke-linecap': 'round', 'stroke-dasharray': C.toFixed(2), 'stroke-dashoffset': C.toFixed(2), transform: 'rotate(-90 150 150)' });
+  const over = s('circle', { cx: 150, cy: 150, r: R2, class: 'ss-over', fill: 'none', 'stroke-width': 4, 'stroke-linecap': 'round', 'stroke-dasharray': C2.toFixed(2), 'stroke-dashoffset': C2.toFixed(2), transform: 'rotate(-90 150 150)' });
+  const head = s('circle', { cx: 150, cy: 150 - R, r: 9, class: 'ss-head' });
+  const headG = s('g', { class: 'ss-head-g' }, head);
+  const secs = [];
+  const tickG = s('g', { class: 'ss-ticks' });
+  for (let i = 0; i < 60; i += 1) {
+    const ang = i / 60 * Math.PI * 2 - Math.PI / 2, major = i % 5 === 0, r1 = major ? 140 : 143;
+    const t = s('line', { x1: 150 + r1 * Math.cos(ang), y1: 150 + r1 * Math.sin(ang), x2: 150 + 147 * Math.cos(ang), y2: 150 + 147 * Math.sin(ang), class: `ss-tick${major ? ' major' : ''}` });
+    secs.push(t); tickG.appendChild(t);
+  }
+  const svg = s('svg', { viewBox: '0 0 300 300', class: 'ss-svg', 'aria-hidden': 'true' },
+    s('defs', {}, s('linearGradient', { id: gid, x1: 0, y1: 0, x2: 1, y2: 1 }, s('stop', { offset: 0, class: 'ss-g1' }), s('stop', { offset: 1, class: 'ss-g2' }))),
+    tickG, s('circle', { cx: 150, cy: 150, r: R, class: 'ss-track', fill: 'none', 'stroke-width': 14 }), over, arc, headG);
+  // the middle of the ring
+  const timeEl = h('span', { class: 'ss-hm' }), ampmEl = h('span', { class: 'ss-ampm' });
+  const bigA = h('span', { class: 'ss-big-a' }), bigB = h('span', { class: 'ss-big-b' });
+  const subEl = h('div', { class: 'ss-sub' });
+  let core;
+  if (state === 'off') {
+    core = h('button', { class: 'ss-go', type: 'button', onclick: startClockIn, 'aria-label': 'Clock in' },
+      h('span', { class: 'ss-go-halo', 'aria-hidden': 'true' }), h('span', { class: 'ss-go-halo two', 'aria-hidden': 'true' }),
+      h('span', { class: 'ss-go-face' }, icon('clock', 34), h('span', { class: 'ss-go-text' }, 'Clock in'), h('span', { class: 'ss-go-sub' }, 'Tap to start')));
+  } else {
+    core = h('div', { class: 'ss-core', role: 'timer', 'aria-live': 'off' },
+      h('div', { class: 'ss-core-label' }, state === 'lunch' ? 'On lunch' : state === 'pending' ? 'Stopped' : 'Worked today'),
+      h('div', { class: 'ss-big' }, bigA, bigB), subEl);
+  }
+  const statusText = { off: 'Not clocked in', on: 'On the clock', lunch: 'On lunch', pending: 'Clocking out' }[state];
+  const site = a?.worksite_label || '';
+  const [siteMain, ...siteRest] = site.split(',');
+  const stage = h('section', { class: `shift-stage state-${state}`, 'aria-label': statusText },
+    h('div', { class: 'ss-sky', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')), shingles('ss-shingles'),
+    h('div', { class: 'ss-top' },
+      h('div', { class: 'ss-when' }, h('div', { class: 'ss-time' }, timeEl, ampmEl), h('div', { class: 'ss-date' }, longDate(S.dash.today))),
+      h('span', { class: `ss-pill ${state}` }, h('span', { class: 'ss-pill-dot', 'aria-hidden': 'true' }), statusText)),
+    state === 'off'
+      ? h('div', { class: 'ss-title' }, h('h1', {}, 'Ready when you are'), h('p', {}, 'Tap Clock in when you get to the job site'))
+      : h('div', { class: 'ss-title' }, h('h1', {}, siteMain), h('p', {}, siteRest.join(',').trim() || (a?.clock_in_method === 'manual' ? METHOD_LABEL.manual : '\u00a0'))),
+    h('div', { class: 'ss-ring' }, svg, core),
+    state === 'off' ? null : h('div', { class: 'ss-actions' }, shiftActions(a, state)),
+    figs.length ? h('div', { class: 'ss-figs' }, figs.map(([l, v, sub]) => h('div', { class: 'ss-fig' }, h('div', { class: 'ss-fig-label' }, l), h('div', { class: 'ss-fig-num' }, v), sub ? h('div', { class: 'ss-fig-sub' }, sub) : null))) : null);
+  let lastSe = -1;
+  const paint = () => {
+    const now = nowServer();
+    const t = nowParts();
+    timeEl.textContent = t.hm; ampmEl.textContent = t.ampm;
+    if (t.se !== lastSe) { secs.forEach((x, i) => { x.classList.toggle('lit', i <= t.se); x.classList.toggle('now', i === t.se); }); lastSe = t.se; }
+    let frac = 0, extra = 0;
+    if (state === 'on' || state === 'pending') {
+      const ms = workedMs(a, now);
+      [bigA.textContent, bigB.textContent] = splitElapsed(ms);
+      frac = Math.min(1, ms / day); extra = Math.min(1, Math.max(0, ms - day) / day);
+      subEl.textContent = state === 'pending' ? `Stopped at ${fmtTime(a.clock_out_pending_at)}` : `In at ${fmtTime(a.clock_in_at)}${Number(a.break_minutes_closed) ? ` · lunch ${Math.round(a.break_minutes_closed)} min` : ''}`;
+    } else if (state === 'lunch') {
+      const on = now - new Date(a.lunch_started_at);
+      const lim = lunchLimitMs() || (Number(S.settings?.default_lunch_minutes) || 30) * 60000;
+      [bigA.textContent, bigB.textContent] = splitElapsed(on);
+      frac = Math.min(1, on / lim);
+      subEl.textContent = `since ${fmtTime(a.lunch_started_at)} · ${Math.round(lim / 60000)} min lunch`;
+      watchLunch(a, now);
+    } else {
+      frac = (t.se + 1) / 60;    // not clocked in: the ring sweeps with the seconds
+    }
+    arc.setAttribute('stroke-dashoffset', (C * (1 - frac)).toFixed(2));
+    over.setAttribute('stroke-dashoffset', (C2 * (1 - extra)).toFixed(2));
+    headG.setAttribute('transform', `rotate(${(frac * 360).toFixed(2)} 150 150)`);
+    headG.classList.toggle('hide', frac <= 0.005);
+  };
+  paint(); every(1000, paint);
+  return stage;
+}
+// Simple: the time, one big button, and today in a line
+function simpleClock(figs = []) {
+  const a = S.dash?.active_shift, state = shiftState(a);
+  if (S.settings?.location_mode !== 'manual_only' || S.settings?.require_clock_out_location !== false) warmLocation();
+  const timeEl = h('span', { class: 'sc-hm' }), ampmEl = h('span', { class: 'sc-ampm' });
+  const worked = h('span', { class: 'sc-worked-num' });
+  const statusText = { off: 'Not clocked in', on: 'On the clock', lunch: 'On lunch', pending: 'Clocking out' }[state];
+  const el = h('section', { class: `simple-clock state-${state}`, 'aria-label': statusText },
+    h('div', { class: 'sc-top' }, h('span', { class: `ss-pill ${state}` }, h('span', { class: 'ss-pill-dot', 'aria-hidden': 'true' }), statusText), h('span', { class: 'sc-date' }, longDate(S.dash.today))),
+    h('div', { class: 'sc-time' }, timeEl, ampmEl),
+    a ? h('div', { class: 'sc-site' }, icon('pin', 18), h('span', {}, a.worksite_label)) : null,
+    a ? h('div', { class: 'sc-worked' }, worked, h('span', { class: 'sc-worked-label' }, state === 'lunch' ? 'on lunch' : 'worked')) : null,
+    h('div', { class: 'sc-actions' }, shiftActions(a, state)),
+    figs.length ? h('div', { class: 'sc-figs' }, figs.map(([l, v]) => h('span', { class: 'sc-fig' }, h('span', { class: 'sc-fig-label' }, l), h('strong', {}, v)))) : null);
+  const paint = () => {
+    const now = nowServer(), t = nowParts();
+    timeEl.textContent = t.hm; ampmEl.textContent = t.ampm;
+    if (a) worked.textContent = elapsedText(state === 'lunch' ? now - new Date(a.lunch_started_at) : workedMs(a, now));
+    if (state === 'lunch') watchLunch(a, now);
+  };
+  paint(); every(1000, paint);
+  return el;
+}
+// the hero of the home and Clock in / out pages, in the chosen style
+function homeHero(style, figs) {
+  if (style === 'shift') return shiftStage(figs);
+  if (style === 'simple') return simpleClock(figs);
+  return clockHero();
 }
 
 // ---------------------------------------------------------------- home
@@ -2157,6 +2307,7 @@ PAGES.home = async () => {
   // Live figures tick with the clock (worked time × pay rate; display only — official times come from the server)
   const todayHours = h('span'); const todayMoney = h('span', { class: 'live-money' });
   const perHours = h('span'); const perMoney = h('span', { class: 'live-money' });
+  const todayPay = h('span', { class: 'live-money' }), perPay = h('span', { class: 'live-money' });   // just the amount (Shift screen)
   const tick = () => {
     const runMin = a ? workedMs(a) / 60000 : 0;
     todayHours.textContent = minutesText(Number(d.today_net_minutes) + runMin);
@@ -2164,16 +2315,28 @@ PAGES.home = async () => {
     if (!rate) return;
     todayMoney.textContent = `${money(todayEst + runMin / 60 * rate)} earned today`;
     perMoney.textContent = `${money(perEst + runMin / 60 * rate)} estimated`;
+    todayPay.textContent = money(todayEst + runMin / 60 * rate);
+    perPay.textContent = `${money(perEst + runMin / 60 * rate)} est.`;
   };
   tick(); if (a) every(1000, tick);
   const ls = d.last_submission;
   const homeMsgs = await homeMessagesCard();
   const day = await myDayData(d.today);
-  setTimeout(fitHome, 0); setTimeout(fitHome, 450);
+  const style = homeStyle();
+  document.body.dataset.home = style;
+  const weekHours = h('span');
+  const tickWeek = () => {
+    const runMin = a ? workedMs(a) / 60000 : 0;
+    const done = day.rows.filter((r) => !r.is_active && (!r.hours_only || r.is_stat)).reduce((t, r) => t + Number(r.net_minutes || 0), 0);
+    weekHours.textContent = minutesText(done + runMin);
+  };
+  tickWeek(); if (a) every(1000, tickWeek);
+  const figs = style === 'simple' ? [['Today', todayHours], ['This week', weekHours]]
+    : [['Today', todayHours, rate ? todayPay : null], ['This week', weekHours, null], ['Pay period', perHours, rate ? perPay : (pp ? dateSpanShort(pp.period_start, pp.period_end) : null)]];
   return [
-    clockHero(),
+    homeHero(style, figs),
     h('div', { class: 'home-col' },
-    myDayBoard({ ...day, a, rate, todayHours, todayMoney, perHours, perMoney, pp }),
+    style === 'simple' ? null : myDayBoard({ ...day, a, rate, todayHours, todayMoney, perHours, perMoney, pp, compact: style === 'shift', week: style === 'shift', bold: style === 'bold' }),
     homeMsgs,
     snaporaTile(),
     ls ? h('button', { class: 'row-item home-last', type: 'button', onclick: () => submittedListSheet() },
@@ -2183,7 +2346,7 @@ PAGES.home = async () => {
     d.reports.returned ? h('div', { class: 'notice warn' }, 'Some of your hours were returned for review. They’ll be included the next time you submit your hours. ',
       h('a', { href: '#/hours' }, 'Go to My hours')) : null,
     autoSubmitNote(),
-    S.me?.role === 'admin' ? null : askCard({ admin: false })),
+    S.me?.role === 'admin' || style === 'simple' ? null : askCard({ admin: false })),
   ];
 };
 // Home fits on one screen: the clock shrinks just enough for the tiles and Snapora to show without scrolling
@@ -2285,10 +2448,11 @@ PAGES.clock = async () => {
   const today = await db(S.sb.from('shift_details').select('*').eq('employee_id', S.me.employee_id)
     .eq('work_date', S.dash.today).order('clock_in_at'));
   const day = await myDayData(S.dash.today);
+  const style = homeStyle();
   return [
     pageHead('Clock in / out', `Times are recorded by the server in ${tz().replace(/_/g, ' ')}.`),
-    clockHero(),
-    myDayBoard({ ...day, a, compact: true }),
+    homeHero(style, []),
+    myDayBoard({ ...day, a, compact: true, bold: style === 'bold' }),
     card({}, cardHead('Today', fmtYMD(S.dash.today)),
       today.length ? h('div', { class: 'list' }, today.map(shiftRow)) : empty('No shifts today yet.')),
     a ? h('p', { class: 'muted small' }, 'Worked somewhere else today? Clock out here first, then clock in at the new site — each site keeps its own hours.') : null,
@@ -3652,6 +3816,30 @@ PAGES.earnings = async () => {
 
 // ---------------------------------------------------------------- employee settings
 // Clock designs: a small preview of each, "Preview" (full size, live) and "Use" (Settings and Admin settings)
+// Three tiles, each with a small drawing of the screen. personal: this phone's choice (with "Company choice");
+// otherwise the company default (Admin settings)
+function homeStylePicker({ personal = false, cs = null, save = null } = {}) {
+  const mini = (v) => h('div', { class: `hs-mini hs-${v}`, 'aria-hidden': 'true' },
+    v === 'shift' ? [h('i', { class: 'm-title' }), h('i', { class: 'm-ring' }, h('b')), h('i', { class: 'm-row' }, h('b'), h('b'), h('b'))]
+      : v === 'bold' ? [h('i', { class: 'm-dial' }), h('i', { class: 'm-card' }, h('b'), h('b'))]
+        : [h('i', { class: 'm-time' }), h('i', { class: 'm-btn' }), h('i', { class: 'm-line' })]);
+  const company = () => (HOME_STYLES.some(([v]) => v === S.settings?.employee_home_style) ? S.settings.employee_home_style : 'shift');
+  let cur = personal ? (() => { try { return localStorage.getItem('tc.homeStyle') || ''; } catch { return ''; } })() : (cs?.employee_home_style || 'shift');
+  const grid = h('div', { class: 'hs-grid', role: 'radiogroup', 'aria-label': 'Home screen' });
+  const draw = () => put(grid,
+    personal ? h('button', { type: 'button', class: `hs-tile hs-company${!cur ? ' sel' : ''}`, role: 'radio', 'aria-checked': String(!cur), onclick: () => pick('') },
+      h('div', { class: 'hs-tile-text' }, h('strong', {}, 'Company choice'), h('span', {}, `Whatever your company picks (now: ${HOME_STYLES.find(([v]) => v === company())[1]})`))) : null,
+    HOME_STYLES.map(([v, l, d]) => h('button', { type: 'button', class: `hs-tile${cur === v ? ' sel' : ''}`, role: 'radio', 'aria-checked': String(cur === v), 'data-style': v, onclick: () => pick(v) },
+      mini(v), h('div', { class: 'hs-tile-text' }, h('strong', {}, l), h('span', {}, d)), cur === v ? h('span', { class: 'hs-check' }, icon('check', 16)) : null)));
+  const pick = (v) => {
+    cur = v;
+    if (personal) { try { if (v) localStorage.setItem('tc.homeStyle', v); else localStorage.removeItem('tc.homeStyle'); } catch { /* ignore */ } toast(`${v ? HOME_STYLES.find(([x]) => x === v)[1] : 'Company choice'}: see it on your Dashboard`); }
+    else if (save) save(v);
+    draw();
+  };
+  draw();
+  return grid;
+}
 function clockDesignPicker() {
   // Each design: a small preview, "Preview" (full size, live) and "Use"
   const useDesign = async (id, name) => {
@@ -3762,7 +3950,8 @@ PAGES.settings = async () => {
       subSec('Light or dark', 'Light, dark, or Auto (follows your phone). Used by the Standard design.', themeSeg),
       subSec('Switching backgrounds', 'Pick a few backgrounds and Shiftora switches between them, with a soft dissolve', bgRotateControls()),
       subSec('3D effects', 'Depth, tilting cards, True depth and movement. Saved on this device.', h('div', { class: 'fx-card' }, fxControls()))),
-    card({ class: 'design-card' }, cardHead('Clock design', 'Choose how your clock looks on the Dashboard. “Match the background” gives every background its own clock.'), clockDesignPicker()),
+    card({ class: 'home-style-card' }, cardHead('Home screen', 'How your Dashboard looks. Saved on this phone.'), homeStylePicker({ personal: true })),
+    card({ class: 'design-card' }, cardHead('Clock design', 'For the Bold home screen: choose how its clock looks. “Match the background” gives every background its own clock.'), clockDesignPicker()),
     card({ class: 'nav-card' }, cardHead('Navigation bar', 'Which pages are in the bar at the bottom, how many, and how see-through it is'), navControls('employee')),
     card({ class: 'notif-set-card' }, cardHead('Notification settings', 'Phone alerts for your schedule and notices, and the lock screen card'),
       subSec('Phone alerts', 'Your schedule, notices and answers about time off, even when Shiftora is closed. Saved on this device.', phoneAlertsBox()),
@@ -7844,7 +8033,9 @@ PAGES['admin/settings'] = async () => {
     pageHead('Admin settings', 'Employees can’t see or change these. Tap a section to open it.'),
     accordion('admin-settings',
     lookSection(),
-    section('Clock design', 'How your clock looks on your My clock page. “Match the background” gives every background its own clock.', clockDesignPicker()),
+    'employee_home_style' in cs ? section('Employee home screen', 'The home screen your employees see. Each person can still pick their own in their Settings.', homeStylePicker({ cs, save: (v) => { F.employee_home_style.el.value = v; F.employee_home_style.el.dispatchEvent(new Event('change')); } }), h('div', { hidden: true }, field('employee_home_style', 'Employee home screen', 'select', { options: HOME_STYLES.map(([v, l]) => [v, l]) })))
+      : section('Employee home screen', 'Shift screen, Bold or Simple for your employees', h('div', { class: 'notice info' }, 'Run database step AZ first (Data & backups → Setup and server code).')),
+    section('Clock design', 'For the Bold home screen: how your clock looks on your My clock page. “Match the background” gives every background its own clock.', clockDesignPicker()),
     section('Navigation bar', 'The pages in the bottom bar on your phone (admin pages), how many, and how see-through it is', navControls('admin')),
     notificationSection(),
     smartSection(),
@@ -13712,6 +13903,7 @@ const CODE = [
   ['sql-update49', 'Database step AW — IncAtor can see which job sites are Completed (read-only)', 'Run once, after step AV.'],
   ['sql-update50', 'Database step AX — photos from IncAtor’s Job Photos go into Snapora', 'Run once, after step AW.'],
   ['sql-update51', 'Database step AY — merges catch new clock-ins, Completed when the crew moves on, “Fixed”', 'Run once, after step AX.'],
+  ['sql-update52', 'Database step AZ — the employees’ home screen (Shift, Bold or Simple)', 'Run once, after step AY.'],
   ['sql-admin', 'Make yourself the first administrator', 'Edit the two values, then run once.'],
   ['fn-drive-backup', 'Backup function (drive-backup)', 'Paste into a new Supabase Edge Function named drive-backup.'],
   ['fn-push-alerts', 'Phone alerts function (push-alerts)', 'Paste into a new Supabase Edge Function named push-alerts. Turn “Verify JWT” off.'],
