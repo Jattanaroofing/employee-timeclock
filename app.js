@@ -25,7 +25,7 @@ const SNAP_START_LEN = history.length;   // where this visit started in the brow
 const SNAP_EMBED = SNAP_ONLY && (() => { try { return window.parent !== window && !!window.parent.IncSnapora; } catch { return false; } })();
 let snapTone = new URLSearchParams(location.search).get('tone') === 'light' ? 'light' : 'dark';
 if (SNAP_EMBED) document.documentElement.classList.add('snap-embed');
-const APP_VERSION = 'Update 73';   // shown at the bottom of Settings and Admin settings
+const APP_VERSION = 'Update 74';   // shown at the bottom of Settings and Admin settings
 // Shiftora is uploaded as index.html + app.js + styles.css + setup/: they must all come from the same update.
 // (GitHub can serve an older copy for up to 10 minutes right after an upload.)
 const HTML_BUILD = document.documentElement.dataset.build || '';
@@ -5477,25 +5477,49 @@ function tickHints() {
 }
 // A board with the main figures and one bar showing how the total splits up (Job sites: hours by site; Summary: pay by person)
 const SPLIT_COLORS = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)'];
-function splitBoard({ title, sub, figs, parts, fmt, emptyText, cls = '' }) {
+function splitBoard({ title, sub, figs, parts, fmt, emptyText, cls = '', extra = null }) {
   const total = parts.reduce((t, x) => t + x.value, 0);
   const top = parts.filter((x) => x.value > 0).sort((a, b) => b.value - a.value);
-  const shown = top.slice(0, 5);
-  const rest = top.slice(5).reduce((t, x) => t + x.value, 0);
-  const segs = [...shown.map((x, i) => ({ ...x, color: SPLIT_COLORS[i] })), ...(rest > 0 ? [{ label: `${top.length - 5} more`, value: rest, color: 'var(--c0)' }] : [])];
+  const shown = top.slice(0, 5), more = top.slice(5);
+  const rest = more.reduce((t, x) => t + x.value, 0);
+  const segs = [...shown.map((x, i) => ({ ...x, color: SPLIT_COLORS[i] })), ...(rest > 0 ? [{ label: `${more.length} more`, value: rest, color: 'var(--c0)' }] : [])];
   const pct = (v) => (total ? v / total * 100 : 0);
+  const row = (x, color, cls2 = '') => {
+    const kids = [h('span', { class: 'sb-dot', 'aria-hidden': 'true' }), h('span', { class: 'sb-name' }, x.label), h('span', { class: 'sb-val' }, fmt(x.value)), h('span', { class: 'sb-pct' }, `${Math.round(pct(x.value))}%`)];
+    return h('li', { 'data-color': color, class: cls2 || null }, x.onPick ? h('button', { type: 'button', class: 'sb-row', onclick: x.onPick }, ...kids) : h('div', { class: 'sb-row' }, ...kids));
+  };
+  const extraRows = more.map((x) => row(x, 'var(--c0)', 'sb-extra'));
+  extraRows.forEach((r) => { r.hidden = true; });
+  const moreBtn = more.length ? h('li', { 'data-color': 'var(--c0)', class: 'sb-more-li' }, h('button', { type: 'button', class: 'sb-row sb-more', 'aria-expanded': 'false', onclick: (e) => {
+    const open = e.currentTarget.getAttribute('aria-expanded') !== 'true';
+    e.currentTarget.setAttribute('aria-expanded', String(open));
+    extraRows.forEach((r) => { r.hidden = !open; });
+    e.currentTarget.querySelector('.sb-name').textContent = open ? 'Show less' : `${more.length} more`;
+    e.currentTarget.querySelector('.sb-val').textContent = open ? '' : fmt(rest);
+    e.currentTarget.querySelector('.sb-pct').textContent = open ? '' : `${Math.round(pct(rest))}%`;
+  } }, h('span', { class: 'sb-dot', 'aria-hidden': 'true' }), h('span', { class: 'sb-name' }, `${more.length} more`), h('span', { class: 'sb-val' }, fmt(rest)), h('span', { class: 'sb-pct' }, `${Math.round(pct(rest))}%`), h('span', { class: 'sb-chev', 'aria-hidden': 'true' }, icon('forward', 14)))) : null;
   return h('section', { class: `split-board ${cls}`.trim() },
     shingles(),
     h('div', { class: 'sb-head' }, h('h2', {}, title), sub ? h('p', { class: 'sb-sub' }, sub) : null),
     h('div', { class: 'sb-figs' }, figs.map(([label, value, note, tone]) => h('div', { class: `sb-fig${tone ? ` ${tone}` : ''}` },
       h('div', { class: 'sb-fig-label' }, label), h('div', { class: 'sb-fig-num' }, value), note ? h('div', { class: 'sb-fig-sub' }, note) : null))),
+    extra,
     total > 0 ? h('div', { class: 'sb-split' },
       h('div', { class: 'sb-bar', role: 'img', 'aria-label': segs.map((x) => `${x.label} ${fmt(x.value)}`).join(', ') },
         segs.map((x) => h('span', { class: 'sb-seg', 'data-width': `${pct(x.value).toFixed(3)}%`, 'data-color': x.color, title: `${x.label}: ${fmt(x.value)}` }))),
-      h('ul', { class: 'sb-legend' }, segs.map((x) => h('li', { 'data-color': x.color },
-        h('span', { class: 'sb-dot', 'aria-hidden': 'true' }), h('span', { class: 'sb-name' }, x.label),
-        h('span', { class: 'sb-val' }, fmt(x.value)), h('span', { class: 'sb-pct' }, `${Math.round(pct(x.value))}%`)))))
+      h('ul', { class: 'sb-legend' }, shown.map((x, i) => row(x, SPLIT_COLORS[i])), extraRows, moreBtn))
       : h('p', { class: 'sb-empty' }, emptyText || 'Nothing yet.'));
+}
+// The active jobs, as tappable chips (green dot = someone on the clock there now)
+function activeJobs(sites, onPick) {
+  const list = sites.filter((w) => w.is_active).sort((a, b) => (b.live || 0) - (a.live || 0) || a.label.localeCompare(b.label));
+  return h('div', { class: 'active-jobs' },
+    h('div', { class: 'aj-head' }, h('h3', {}, list.length ? `Active jobs (${list.length})` : 'Active jobs'),
+      list.some((w) => w.live) ? h('span', { class: 'on-pill small' }, h('span', { class: 'pulse' }), `${list.reduce((t, w) => t + (w.live || 0), 0)} on the clock`) : null),
+    list.length ? h('div', { class: 'aj-list' }, list.map((w) => h('button', { type: 'button', class: `aj-chip${w.live ? ' live' : ''}`, onclick: () => onPick(w) },
+      h('span', { class: 'aj-dot', 'aria-hidden': 'true' }), h('span', { class: 'aj-name' }, w.label.split(',')[0]),
+      w.live ? h('span', { class: 'aj-n' }, String(w.live)) : null)))
+      : h('p', { class: 'muted small' }, 'No active jobs right now. A job site becomes active when someone clocks in there, or when you mark it Active.'));
 }
 // Last 3 weeks of a job site, one bar per day (taller = more hours); the site's last day is on the right
 function siteSpark(x) {
@@ -6664,18 +6688,21 @@ PAGES['admin/groups'] = async () => {
     const sortSel = siteSortSelect('jobSort');
     const totals = h('div');
     const out = h('div', { class: 'site-grid' });
-    let sites = [];
+    let sites = [], allSites = [];
     const draw = () => {
       const q = search.value.trim().toLowerCase();
       AF.jobStatus = statusSel.value;
       const list = sortSites(sites.filter((x) => (!q || x.label.toLowerCase().includes(q))
         && (statusSel.value === 'all' || x.is_active === undefined || (statusSel.value === 'active') === !!x.is_active)), sortSel.value);
       const hrs = list.reduce((t, x) => t + x.net, 0), cost = list.reduce((t, x) => t + x.est + (x.receiptsTotal || 0), 0);
-      put(totals, splitBoard({ title: yearSel.value === 'all' ? 'Every year' : `${yearSel.value}${Number(yearSel.value) === thisYear ? ' so far' : ''}`,
-        sub: 'Where the hours went',
-        figs: [['Job sites', String(list.length), `${list.filter((x) => x.is_active).length} active`], ['Hours', minutesText(hrs), `${new Set(list.flatMap((x) => [...x.people.keys()])).size} people`],
-          ['Cost', money(cost), 'wages and receipts'], ['On the clock', String(list.reduce((t, x) => t + x.live, 0)), list.some((x) => x.live) ? 'right now' : 'nobody now', list.some((x) => x.live) ? 'live' : '']],
-        parts: list.map((x) => ({ label: x.label.split(',')[0], value: x.net })), fmt: minutesText, emptyText: 'No hours in this view yet.' }));
+      const liveAt = new Map(sites.map((x) => [x.id, x.live]));
+      const actives = allSites.map((w) => ({ ...w, live: liveAt.get(w.id) || 0 }));
+      put(totals, splitBoard({ title: 'All job sites',
+        sub: `${yearSel.value === 'all' ? 'Every year' : `${yearSel.value}${Number(yearSel.value) === thisYear ? ' so far' : ''}`}: where the hours went. Tap a site to see its hours.`,
+        figs: [['Active', String(allSites.filter((w) => w.is_active).length), `${allSites.filter((w) => !w.is_active).length} completed`, 'live'], ['Hours', minutesText(hrs), `${new Set(list.flatMap((x) => [...x.people.keys()])).size} people`],
+          ['Cost', money(cost), 'wages and receipts'], ['On the clock', String(list.reduce((t, x) => t + x.live, 0)), list.some((x) => x.live) ? 'right now' : 'nobody now']],
+        extra: activeJobs(actives, (w) => { const st2 = sites.find((x) => x.id === w.id); if (st2) siteSheet(st2); else editSiteSheet(w, load); }),
+        parts: list.map((x) => ({ label: x.label.split(',')[0], value: x.net, onPick: () => siteSheet(x) })), fmt: minutesText, emptyText: 'No hours in this view yet.' }));
       put(out, ...(list.length ? list.map((x) => siteCard(x, load)) : [empty(sites.length ? 'No job sites match.' : yearSel.value === 'all' ? 'No hours at any site yet.' : `No hours at any site in ${yearSel.value}. Choose another year above.`)]));
     };
     const load = async () => {
@@ -6683,9 +6710,11 @@ PAGES['admin/groups'] = async () => {
       let qy = S.sb.from('shift_details').select('*').gte('work_date', st.from).lte('work_date', st.to);
       if (picked.size) qy = qy.in('employee_id', [...picked]);
       const [rows, made] = await Promise.all([db(qy.order('clock_in_at', { ascending: false }).limit(10000)),
-        db(S.sb.from('worksites').select('id,created_at')).catch(() => [])]);
+        db(S.sb.from('worksites').select('*')).catch(() => [])]);
+      allSites = made;
       sites = groupBySite(rows);
       const madeAt = new Map(made.map((w) => [w.id, w.created_at]));
+      sites.forEach((x) => { const w = made.find((y) => y.id === x.id); if (w && x.is_active === undefined) x.is_active = w.is_active; });
       sites.forEach((x) => { x.created_at = madeAt.get(x.id) || null; });
       // approved and repaid receipts are part of each job's cost
       const rc = await rpc('admin_expenses', { p_status: null, p_from: st.from, p_to: st.to, p_employee: picked.size === 1 ? [...picked][0] : null, p_worksite: null }).catch(() => []);
@@ -6706,29 +6735,56 @@ PAGES['admin/groups'] = async () => {
       db(S.sb.from('worksites').select('*').order('label')),
       db(S.sb.from('shift_details').select('*').order('clock_in_at', { ascending: false }).limit(10000))]);
     const stats = new Map(groupBySite(rows).map((x) => [x.id, x]));
-    const search = h('input', { type: 'search', placeholder: 'Search sites', 'aria-label': 'Search sites' });
-    const filt = h('select', { 'aria-label': 'Show' }, [['all', 'All sites'], ['active', 'Active only'], ['off', 'Completed'], ['unverified', 'Typed by employees']].map(([v, l]) => h('option', { value: v }, l)));
-    filt.value = AF.sitesFilter || 'all';
+    const search = h('input', { type: 'search', placeholder: 'Search sites', 'aria-label': 'Search sites',
+      'data-examples': [...new Set(sites.filter((x) => x.is_active).map((x) => x.label.split(',')[0]))].slice(0, 4).join('|') });
+    const dupOf = sameSites(sites);
+    const quiet = new Set(sites.filter((x) => x.is_active && stats.get(x.id) && !stats.get(x.id).live && stats.get(x.id).last < addDays(todayYMD(), -30)).map((x) => x.id));
+    const FILTERS = [['all', 'All', () => true], ['active', 'Active', (x) => x.is_active], ['off', 'Completed', (x) => !x.is_active],
+      ['unverified', 'Typed by employees', (x) => x.source === 'employee_manual'], ['empty', 'No hours yet', (x) => !stats.get(x.id)],
+      ['same', 'Look like the same place', (x) => dupOf.has(x.id)], ['quiet', 'Quiet 30+ days', (x) => quiet.has(x.id)]];
+
+    // a filter whose list is now empty (e.g. after merging the last look-alike) goes back to All
+    { const f = FILTERS.find(([v]) => v === AF.sitesFilter); if (!f || (!['all', 'active', 'off'].includes(f[0]) && !sites.some(f[2]))) AF.sitesFilter = 'all'; }
+    const chips = h('div', { class: 'ms-chips', role: 'radiogroup', 'aria-label': 'Show' });
     const sortSel = siteSortSelect('sitesSort');
-    const totals = h('div');
+    const tidy = h('div');
     const out = h('div', { class: 'site-grid' });
+    const refresh = () => show('sites');
+    const drawChips = () => put(chips, FILTERS.map(([v, l, f]) => {
+      const n = sites.filter(f).length;
+      if (!n && v !== 'all' && v !== 'active' && v !== 'off') return null;
+      return h('button', { type: 'button', role: 'radio', class: `ms-chip ms-${v}`, 'aria-checked': String(AF.sitesFilter === v), onclick: () => { AF.sitesFilter = v; drawChips(); draw(); } },
+        l, h('span', { class: 'ms-n' }, String(n)));
+    }));
     const draw = () => {
-      AF.sitesFilter = filt.value;
-      const q = search.value.trim().toLowerCase();
-      const list = sortSites(sites.filter((x) => (!q || `${x.label} ${x.street || ''} ${x.locality || ''}`.toLowerCase().includes(q))
-        && (filt.value === 'all' || (filt.value === 'active' && x.is_active) || (filt.value === 'off' && !x.is_active) || (filt.value === 'unverified' && x.source === 'employee_manual'))),
-      sortSel.value, (x) => stats.get(x.id));
-      put(totals, splitBoard({ title: 'All job sites', sub: 'Hours at each site, every year',
-        figs: [['Sites', String(list.length)], ['Active', String(list.filter((x) => x.is_active).length), null, 'live'], ['Completed', String(list.filter((x) => !x.is_active).length)],
-          ['Hours', minutesText(list.reduce((n, x) => n + (stats.get(x.id)?.net || 0), 0))]],
-        parts: list.map((x) => ({ label: x.label.split(',')[0], value: stats.get(x.id)?.net || 0 })), fmt: minutesText, emptyText: 'No hours at these sites yet.', cls: 'compact' }));
-      put(out, ...(list.length ? list.map((x) => manageSiteCard(x, stats.get(x.id), () => show('sites'))) : [empty(sites.length ? 'No sites match.' : 'No sites yet. Add one with the button above.')]));
+      const q = normText(search.value.trim());
+      const f = (FILTERS.find(([v]) => v === AF.sitesFilter) || FILTERS[0])[2];
+      const list = sortSites(sites.filter((x) => (!q || normText(`${x.label} ${x.street || ''} ${x.locality || ''}`).includes(q)) && f(x)), sortSel.value, (x) => stats.get(x.id));
+      put(out, ...(list.length ? list.map((x) => manageSiteCard(x, stats.get(x.id), refresh, dupOf.get(x.id))) : [empty(sites.length ? 'No sites match. Try another word or tap All.' : 'No sites yet. Add one with the button above.')]));
     };
-    search.addEventListener('input', draw); filt.addEventListener('change', draw); sortSel.addEventListener('change', draw);
+    // tools that help keep the list tidy (only what applies right now)
+    const pairs = [...new Map([...dupOf].map(([id, other]) => [[id, other.id].sort().join(), [sites.find((y) => y.id === id), other]])).values()];
+    const typed = sites.filter((x) => x.source === 'employee_manual' && x.is_active);
+    const stale = sites.filter((x) => quiet.has(x.id));
+    const tip = (ic, text, btn) => h('div', { class: 'wl-row' }, h('span', { class: 'wl-ic' }, icon(ic, 18)), h('div', { class: 'wl-text' }, text), btn);
+    const showOnly = (v) => () => { AF.sitesFilter = v; drawChips(); draw(); out.scrollIntoView({ behavior: motionOk() ? 'smooth' : 'auto', block: 'start' }); };
+    const rows2 = [
+      ...pairs.slice(0, 3).map(([x, y]) => {
+        const [from, into] = (stats.get(x.id)?.net || 0) <= (stats.get(y.id)?.net || 0) ? [x, y] : [y, x];
+        return tip('swap', h('span', {}, h('strong', {}, from.label), ' and ', h('strong', {}, into.label), ' look like the same place.'),
+          h('button', { class: 'btn btn-sm', type: 'button', onclick: () => mergeSiteFlow(from, refresh, into) }, 'Merge'));
+      }),
+      pairs.length > 3 ? tip('swap', `${pairs.length - 3} more pairs look like the same place.`, h('button', { class: 'btn btn-sm', type: 'button', onclick: showOnly('same') }, 'Show them')) : null,
+      typed.length ? tip('alert', `${typed.length} active site${typed.length === 1 ? ' was' : 's were'} typed by employees and ${typed.length === 1 ? 'isn’t' : 'aren’t'} checked yet.`, h('button', { class: 'btn btn-sm', type: 'button', onclick: showOnly('unverified') }, 'Check')) : null,
+      stale.length ? tip('calendar', `${stale.length} active site${stale.length === 1 ? ' has' : 's have'} had no hours for over 30 days. Done?`, h('button', { class: 'btn btn-sm', type: 'button', onclick: showOnly('quiet') }, 'Show them')) : null,
+    ].filter(Boolean);
+    put(tidy, rows2.length ? card({ class: 'worth-look' }, h('div', { class: 'card-head' }, h('h2', {}, 'Worth a look'), h('span', { class: 'count-pill' }, String(rows2.length))), h('div', { class: 'wl-list' }, rows2)) : null);
+    search.addEventListener('input', draw); sortSel.addEventListener('change', draw);
     put(tab,
-      h('div', { class: 'filters' }, search, filt, sortSel, h('button', { class: 'btn btn-primary add-site', onclick: () => editSiteSheet(null, () => show('sites')) }, icon('plus'), 'Add site')),
-      totals, out);
-    draw();
+      h('div', { class: 'ms-tools' }, search, h('button', { class: 'btn btn-primary add-site', onclick: () => editSiteSheet(null, refresh) }, icon('plus'), 'Add site')),
+      h('div', { class: 'ms-bar' }, chips, sortSel),
+      tidy, out);
+    drawChips(); draw();
   }
   show('jobs');
   return [pageHead('Job sites', 'Hours are grouped by street automatically — everyone at the same place together. Tap a site to see each person’s shifts.'), tabs, tab];
@@ -6754,34 +6810,58 @@ function siteStatusButton(x, refresh) {
     if (r !== undefined) (refresh || reroute)();
   } }, icon(x.is_active ? 'check' : 'forward', 16), x.is_active ? 'Mark Completed' : 'Mark Active');
 }
-function manageSiteCard(x, st, refresh) {
+// Sites that look like the same place: the same house number and street (Dr = Drive, Rd = Road …) in the same town
+const PLACE_WORDS = { drive: 'dr', road: 'rd', avenue: 'ave', av: 'ave', street: 'st', boulevard: 'blvd', crescent: 'cres', court: 'ct', place: 'pl', lane: 'ln', highway: 'hwy', way: 'way', terrace: 'terr', circle: 'cir', north: 'n', south: 's', east: 'e', west: 'w' };
+function placeKey(x) {
+  const raw = normText(x.street || x.label.split(',')[0]).replace(/[^a-z0-9 ]+/g, ' ').trim();
+  const words = raw.split(/\s+/).filter(Boolean).map((w) => PLACE_WORDS[w] || w);
+  if (words.length < 2 || !/^\d/.test(words[0])) return null;
+  const town = normText(x.locality || x.label.split(',')[1] || '').replace(/[^a-z]+/g, '');
+  return `${words.join(' ')}|${town}`;
+}
+function sameSites(sites) {
+  const by = new Map(), dup = new Map();
+  for (const x of sites) { const k = placeKey(x); if (!k) continue; if (!by.has(k)) by.set(k, []); by.get(k).push(x); }
+  for (const g of by.values()) if (g.length > 1) g.forEach((x) => dup.set(x.id, g.find((y) => y.id !== x.id)));
+  return dup;
+}
+function mapsLink(x) {
+  const a = siteAddress(x) || x.label;
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(a)}`;
+}
+function manageSiteCard(x, st, refresh, same = null) {
   const people = st ? [...st.people.values()].sort((a, b) => b.net - a.net) : [];
   const open = () => (st ? siteSheet(st) : editSiteSheet(x, refresh));
+  const tool = (ic, label, onclick, cls = '') => h('button', { class: `ms-tool${cls ? ` ${cls}` : ''}`, type: 'button', onclick, 'aria-label': `${label}: ${x.label}` }, icon(ic, 18), h('span', {}, label));
   return h('div', { class: `site-card manage sc2${x.is_active ? ' is-on' : ' is-off'}${st?.live ? ' has-live' : ''}` },
     h('button', { class: 'site-open', type: 'button', onclick: open },
-      h('div', { class: 'site-top' },
-        h('div', { class: 'site-icon' }, icon('map', 20)),
-        h('div', { class: 'site-main' }, h('div', { class: 'site-name' }, x.label),
-          siteSubline(x) ? h('div', { class: 'muted small site-addr' }, siteSubline(x)) : null,
-          createdText(x) ? h('div', { class: 'muted small site-created' }, icon('calendar', 12), createdText(x)) : null),
-        h('div', { class: 'site-hours' }, h('div', { class: 'site-hours-num' }, minutesText(st ? st.net : 0)), h('div', { class: 'muted small' }, st ? money(st.est) : 'No hours'))),
-      h('div', { class: 'site-people' },
-        people.length ? h('div', { class: 'avatars' }, people.slice(0, 5).map((p) => h('span', { class: `avatar sm${p.live ? ' live' : ''}`, title: p.name }, initials(p.name))),
-          people.length > 5 ? h('span', { class: 'avatar sm more' }, `+${people.length - 5}`) : null) : null,
-        h('span', { class: 'small' }, people.length ? `${people.length} ${people.length === 1 ? 'person' : 'people'}` : 'Nobody has worked here'),
+      h('div', { class: 'sc-head' },
+        h('div', { class: 'site-main' },
+          h('div', { class: 'site-name' }, x.label),
+          siteSubline(x) ? h('div', { class: 'sc-when site-addr' }, siteSubline(x)) : null),
+        h('span', { class: `ms-state${x.is_active ? ' on' : ''}` }, x.is_active ? 'Active' : x.completed_auto ? 'Completed · auto' : 'Completed')),
+      st ? siteSpark(st) : h('div', { class: 'ms-nohours' }, icon('clock', 14), 'No hours here yet'),
+      h('div', { class: 'ms-facts' },
+        st ? h('span', { class: 'ms-fact strong' }, minutesText(st.net)) : null,
+        st ? h('span', { class: 'ms-fact' }, money(st.est)) : null,
+        people.length ? h('span', { class: 'ms-fact ms-crew' }, h('span', { class: 'avatars' }, people.slice(0, 4).map((p) => h('span', { class: `avatar xs${p.live ? ' live' : ''}`, title: p.name }, initials(p.name)))),
+          `${people.length} ${people.length === 1 ? 'person' : 'people'}`) : null,
         st && st.live ? h('span', { class: 'on-pill small' }, h('span', { class: 'pulse' }), `${st.live} on the clock`) : null),
       h('div', { class: 'site-tags' },
-        siteStatusTag(x),
+        createdText(x) ? h('span', { class: 'tag' }, icon('calendar', 12), ` ${createdText(x)}`) : null,
+        x.source === 'incator' ? h('span', { class: 'tag info-tag' }, 'From IncAtor') : null,
         x.available_for_manual ? h('span', { class: 'tag' }, 'In pick list') : null,
-        x.source === 'employee_manual' ? h('span', { class: 'tag warn' }, 'Typed by an employee – unverified') : null)),
-    h('div', { class: 'site-actions' },
+        x.source === 'employee_manual' ? h('span', { class: 'tag warn' }, 'Typed by an employee – unverified') : null,
+        same ? h('span', { class: 'tag warn' }, `Same place as ${same.label.split(',')[0]}?`) : null)),
+    h('div', { class: 'ms-actions' },
       siteStatusButton(x, refresh),
-      h('button', { class: 'btn btn-sm', type: 'button', onclick: () => renameSiteFlow(x, refresh) }, icon('edit', 16), 'Rename'),
-      h('button', { class: 'btn btn-sm', type: 'button', onclick: () => mergeSiteFlow(x, refresh) }, icon('swap', 16), 'Merge'),
-      h('button', { class: 'btn btn-sm', type: 'button', onclick: () => editSiteSheet(x, refresh) }, icon('settings', 16), 'Edit'),
-      h('button', { class: 'btn btn-sm btn-danger', type: 'button', onclick: () => deleteSiteFlow(x, refresh) }, icon('trash', 16), 'Delete')));
+      h('div', { class: 'ms-toolbar' },
+        tool('edit', 'Rename', () => renameSiteFlow(x, refresh)),
+        tool('swap', 'Merge', () => mergeSiteFlow(x, refresh, same)),
+        tool('settings', 'Edit', () => editSiteSheet(x, refresh)),
+        h('a', { class: 'ms-tool', href: mapsLink(x), target: '_blank', rel: 'noopener', 'aria-label': `Map: ${x.label}` }, icon('pin', 18), h('span', {}, 'Map')),
+        tool('trash', 'Delete', () => deleteSiteFlow(x, refresh), 'danger'))));
 }
-
 // ---------------------------------------------------------------------
 // Update 72: is every file of the app uploaded next to index.html? (admin dashboard; checked once each time the app opens)
 // ---------------------------------------------------------------------
@@ -6871,7 +6951,7 @@ async function renameSiteFlow(x, refresh) {
 }
 // Merge one job site into another: all hours, groups, reports and notes move; the merged site disappears, and new
 // clock-ins at its address (and IncAtor's jobs there) go to the site it was merged into (step AY)
-async function mergeSiteFlow(x, refresh) {
+async function mergeSiteFlow(x, refresh, preset = null) {
   const sites = await db(S.sb.from('worksites').select('id,label,is_active,created_at,completed_at,street,locality').neq('id', x.id).limit(5000)).catch(() => []);
   if (!sites.length) return toast('There is no other job site to merge into.', 'bad');
   const st = { q: '', show: 'active', sort: 'name', pick: null };
@@ -6922,7 +7002,10 @@ async function mergeSiteFlow(x, refresh) {
     h('p', { class: 'muted small' }, `Pick the job site to keep. “${x.label}” goes into it, and new clock-ins at “${x.label}” go there too.`),
     search, h('div', { class: 'row gap-sm wrap-row merge-tools' }, showBar, sortSel), count, list, go2));
   drawShow(); drawList();
-  setTimeout(() => search.focus(), 50);
+  if (preset && sites.some((w) => w.id === preset.id)) {
+    st.show = 'all'; st.pick = sites.find((w) => w.id === preset.id); drawShow(); drawList();
+    put(go2, icon('swap', 18), `Merge into “${st.pick.label}”`); go2.disabled = false; go2.click();
+  } else setTimeout(() => search.focus(), 50);
 }
 
 // What "pick list" means, in plain words (mode: the clock-in location rule; default the saved one)
