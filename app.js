@@ -25,7 +25,7 @@ const SNAP_START_LEN = history.length;   // where this visit started in the brow
 const SNAP_EMBED = SNAP_ONLY && (() => { try { return window.parent !== window && !!window.parent.IncSnapora; } catch { return false; } })();
 let snapTone = new URLSearchParams(location.search).get('tone') === 'light' ? 'light' : 'dark';
 if (SNAP_EMBED) document.documentElement.classList.add('snap-embed');
-const APP_VERSION = 'Update 80';   // shown at the bottom of Settings and Admin settings
+const APP_VERSION = 'Update 81';   // shown at the bottom of Settings and Admin settings
 // Shiftora is uploaded as index.html + app.js + styles.css + setup/: they must all come from the same update.
 // (GitHub can serve an older copy for up to 10 minutes right after an upload.)
 const HTML_BUILD = document.documentElement.dataset.build || '';
@@ -6332,8 +6332,8 @@ function employeePicker(emps, picked, onChange) {
   const btn = h('button', { class: 'btn picker-btn', type: 'button', 'aria-haspopup': 'dialog' });
   const label = () => {
     const names = emps.filter((e) => picked.has(e.employee_id)).map((e) => e.display_name || e.full_name);
-    btn.replaceChildren(icon('users', 18), h('span', { class: 'ellipsis' },
-      !names.length ? 'Everyone' : names.length <= 2 ? names.join(', ') : `${names.length} employees selected`), names.length ? h('span', { class: 'picker-n' }, String(names.length)) : null, h('span', { class: 'picker-caret' }, '▾'));
+    btn.replaceChildren(...[icon('users', 18), h('span', { class: 'ellipsis' },
+      !names.length ? 'Everyone' : names.length <= 2 ? names.join(', ') : `${names.length} employees selected`), names.length ? h('span', { class: 'picker-n' }, String(names.length)) : null, h('span', { class: 'picker-caret' }, '▾')].filter(Boolean));
     btn.dataset.any = names.length ? '1' : '';
     btn.setAttribute('aria-label', `Employees: ${names.length ? names.join(', ') : 'everyone'}`);
   };
