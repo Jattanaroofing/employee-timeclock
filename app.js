@@ -25,7 +25,7 @@ const SNAP_START_LEN = history.length;   // where this visit started in the brow
 const SNAP_EMBED = SNAP_ONLY && (() => { try { return window.parent !== window && !!window.parent.IncSnapora; } catch { return false; } })();
 let snapTone = new URLSearchParams(location.search).get('tone') === 'light' ? 'light' : 'dark';
 if (SNAP_EMBED) document.documentElement.classList.add('snap-embed');
-const APP_VERSION = 'Update 77';   // shown at the bottom of Settings and Admin settings
+const APP_VERSION = 'Update 78';   // shown at the bottom of Settings and Admin settings
 // Shiftora is uploaded as index.html + app.js + styles.css + setup/: they must all come from the same update.
 // (GitHub can serve an older copy for up to 10 minutes right after an upload.)
 const HTML_BUILD = document.documentElement.dataset.build || '';
@@ -1178,6 +1178,7 @@ function formSheet({ title, text, fields = [], confirm = 'Save', cancel = 'Cance
     let done = false;
     const sheet = openSheet({ title, wide, onClose: () => { if (!done) resolve(null); } });
     const inputs = {};
+    const wraps = {};   // fields with showIf: shown only when the other answers ask for them
     const form = h('form', { class: 'stack' },
       text ? h('p', { class: 'muted' }, text) : null,
       notice,
@@ -1191,18 +1192,26 @@ function formSheet({ title, text, fields = [], confirm = 'Save', cancel = 'Cance
           inputmode: f.inputmode || null, autocapitalize: f.type === 'email' ? 'none' : null });
         if (f.type === 'checkbox') input.checked = !!f.value; else if (f.value !== undefined && f.value !== null) input.value = f.value;
         inputs[f.name] = input;
-        if (f.type === 'checkbox') return h('label', { class: 'check-row' }, input, h('span', {}, f.label));
-        return h('label', { class: 'field' }, h('span', {}, f.label), input, f.help ? h('small', { class: 'muted' }, f.help) : null);
+        const wrap = f.type === 'checkbox' ? h('label', { class: 'check-row' }, input, h('span', {}, f.label))
+          : h('label', { class: 'field' }, h('span', {}, f.label), input, f.help ? h('small', { class: 'muted' }, f.help) : null);
+        if (f.showIf) wraps[f.name] = { wrap, f };
+        return wrap;
       }),
       h('div', { class: 'sheet-actions' },
         h('button', { class: 'btn', type: 'button', onclick: () => sheet.close() }, cancel),
         h('button', { class: `btn ${danger ? 'btn-danger-solid' : 'btn-primary'}`, type: 'submit' }, confirm)),
       extra.length ? h('div', { class: 'sheet-extra' }, extra.map((x) => h('button', { class: `btn ${x.cls || ''}`, type: 'button',
         onclick: () => { done = true; resolve({ __action: x.value }); sheet.close(); } }, x.label))) : null);
+    const values = () => { const o = {}; for (const [k, el] of Object.entries(inputs)) o[k] = el.type === 'checkbox' ? el.checked : el.value; return o; };
+    const sync = () => {
+      const o = values();
+      for (const { wrap, f } of Object.values(wraps)) { const on = !!f.showIf(o); wrap.hidden = !on; inputs[f.name].required = on && !!f.required; }
+    };
+    if (Object.keys(wraps).length) { form.addEventListener('input', sync); form.addEventListener('change', sync); sync(); }
     form.addEventListener('submit', (e) => {
       e.preventDefault();
-      const out = {};
-      for (const [k, el] of Object.entries(inputs)) out[k] = el.type === 'checkbox' ? el.checked : el.value;
+      const out = values();
+      for (const { f } of Object.values(wraps)) if (!f.showIf(out)) out[f.name] = '';
       const problem = validate ? validate(out) : null;
       if (problem) { toast(problem, 'bad'); return; }
       done = true; resolve(out); sheet.close();
@@ -1371,10 +1380,18 @@ function setDepth(x, y) {
   });
 }
 const depthLive = () => document.documentElement.classList.contains('fx-depth') && !calm();
-// finger / pointer drives the depth; after a few quiet seconds it goes back to swaying by itself
+// the mouse, or a finger's tap, drives the depth; after a few quiet seconds it goes back to swaying by itself.
+// A finger that moves (scrolling) never moves the layers: that made everything wobble while scrolling.
+let depthTap = null;
 function depthFollow(e) {
   if (!depthLive() || motionOn) return;
-  if (e.pointerType !== 'mouse' && !e.buttons && e.type === 'pointermove') return;
+  if (e.pointerType !== 'mouse') {
+    if (e.type === 'pointerdown') depthTap = { x: e.clientX, y: e.clientY, t: Date.now() };
+    if (e.type !== 'pointerup' || !depthTap || pageScrolling) { if (e.type === 'pointerup') depthTap = null; return; }
+    const moved = Math.hypot(e.clientX - depthTap.x, e.clientY - depthTap.y) > 8 || Date.now() - depthTap.t > 600;
+    depthTap = null;
+    if (moved) return;
+  }
   const root = document.documentElement;
   root.classList.remove('depth-idle');
   setDepth((e.clientX / innerWidth - 0.5) * 2, (e.clientY / innerHeight - 0.5) * 2);
@@ -1383,6 +1400,7 @@ function depthFollow(e) {
 }
 document.addEventListener('pointermove', depthFollow, { passive: true });
 document.addEventListener('pointerdown', depthFollow, { passive: true });
+document.addEventListener('pointerup', depthFollow, { passive: true });
 
 // ---- tilt toward the finger / pointer (one listener for the whole app) ----
 const TILT_SEL = '.card, .stat, .site-card, .eh-tile, .pg-card, .skin-tile, .design-tile, .note-card, .hero';
@@ -1416,19 +1434,42 @@ function tiltTarget(e) {
   if (!el || el.closest('dialog') && !el.closest('.skin-mock')) return el && !el.closest('dialog') ? el : null;
   return el;
 }
+// A finger tilts a card only once it rests on it for a moment. A finger that moves is scrolling: nothing tilts,
+// so cards no longer wobble while you scroll (or bounce at the bottom of a page).
+let tiltHold = null;
+const endHold = () => { if (tiltHold) { clearTimeout(tiltHold.t); tiltHold = null; } };
 document.addEventListener('pointermove', (e) => {
+  if (e.pointerType !== 'mouse') {
+    if (tiltHold && Math.hypot(e.clientX - tiltHold.x, e.clientY - tiltHold.y) > 8) { endHold(); untilt(tiltEl); tiltEl = null; return; }
+    if (tiltEl && e.buttons && !tiltHold && !pageScrolling) tiltAt(tiltEl, e.clientX, e.clientY, true);
+    return;
+  }
   const el = tiltTarget(e);
   if (el !== tiltEl) { untilt(tiltEl); tiltEl = el; }
-  if (el && (e.pointerType === 'mouse' || e.buttons)) tiltAt(el, e.clientX, e.clientY, e.pointerType !== 'mouse');
+  if (el) tiltAt(el, e.clientX, e.clientY, false);
 }, { passive: true });
-document.addEventListener('pointerdown', (e) => { const el = tiltTarget(e); if (el) { untilt(tiltEl); tiltEl = el; tiltAt(el, e.clientX, e.clientY, e.pointerType !== 'mouse'); } }, { passive: true });
-['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => document.addEventListener(ev, () => { untilt(tiltEl); tiltEl = null; }, { passive: true }));
-document.addEventListener('scroll', () => { untilt(tiltEl); tiltEl = null; }, { passive: true, capture: true });
+document.addEventListener('pointerdown', (e) => {
+  endHold();
+  const el = tiltTarget(e);
+  if (!el) return;
+  if (e.pointerType === 'mouse') { untilt(tiltEl); tiltEl = el; tiltAt(el, e.clientX, e.clientY, false); return; }
+  const x = e.clientX, y = e.clientY;
+  tiltHold = { x, y, t: setTimeout(() => { tiltHold = null; if (pageScrolling) return; untilt(tiltEl); tiltEl = el; tiltAt(el, x, y, true); }, 180) };
+}, { passive: true });
+['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => document.addEventListener(ev, () => { endHold(); untilt(tiltEl); tiltEl = null; }, { passive: true }));
+// while a page scrolls: no tilting, the slow sway and the phone's tilt wait, and cards drop their 3D layer
+let pageScrolling = false, scrollQuiet = 0;
+document.addEventListener('scroll', () => {
+  endHold(); untilt(tiltEl); tiltEl = null;
+  if (!pageScrolling) { pageScrolling = true; document.documentElement.classList.add('is-scrolling'); }
+  clearTimeout(scrollQuiet);
+  scrollQuiet = setTimeout(() => { pageScrolling = false; document.documentElement.classList.remove('is-scrolling'); }, 200);
+}, { passive: true, capture: true });
 
 // ---- move with the phone (device tilt) ----
 let motionOn = false, motionRaf = 0, motionData = { x: 0, y: 0 };
 function onOrient(e) {
-  if (e.gamma === null || e.beta === null) return;
+  if (e.gamma === null || e.beta === null || pageScrolling) return;
   motionData = { x: Math.max(-15, Math.min(15, e.gamma)), y: Math.max(-15, Math.min(15, e.beta - 45)) };   // held at about 45°
   if (!motionRaf) motionRaf = requestAnimationFrame(() => {
     motionRaf = 0;
@@ -3831,9 +3872,12 @@ PAGES.earnings = async () => {
   const outstanding = approved.reduce((a, r) => a + Number(r.outstanding_amount), 0);
   const rcpt = await rpc('my_expenses').catch(() => null);
   const stubs = await myPaystubsCard().catch(() => null);
+  const advs = await rpc('my_advances').catch(() => null);
+  const cash = pays.filter((p) => !p.voided_at && !p.advance_id);
   return [
     pageHead('Earnings & payments'),
     stubs,
+    advs && advs.advances?.length ? myAdvancesCard(advs) : null,
     rcpt && (Number(rcpt.owed) || Number(rcpt.waiting)) ? h('a', { class: 'row-item rc-earn', href: '#/expenses' },
       h('div', { class: 'rc-ic' }, icon('wallet', 18)),
       h('div', { class: 'row-main' }, h('div', { class: 'row-title' }, 'Receipts'),
@@ -3843,7 +3887,7 @@ PAGES.earnings = async () => {
     h('div', { class: 'stat-grid three' },
       stat('Current hourly rate', S.dash.current_rate ? `${money(S.dash.current_rate)}/h` : 'Not set', rates[0] ? `since ${fmtYMD(rates.find((x) => x.effective_from <= S.dash.today)?.effective_from || rates[0].effective_from)}` : 'ask your administrator'),
       stat('Approved, not yet paid', money(outstanding), `${approved.filter((r) => r.payment_status !== 'paid').length} report(s)`),
-      stat('Last payment', pays.find((p) => !p.voided_at) ? money(pays.find((p) => !p.voided_at).amount) : '—', pays.find((p) => !p.voided_at) ? fmtYMD(pays.find((p) => !p.voided_at).paid_on) : 'no payments yet')),
+      stat('Last payment', cash[0] ? money(cash[0].amount) : '—', cash[0] ? fmtYMD(cash[0].paid_on) : 'no payments yet')),
     card({}, cardHead('Pay period estimate', 'Your daily hours in the selected range'), h('div', { class: 'filters' }, rangeControl(st, presets, loadPeriod)), periodOut),
     card({}, cardHead('Reports and payment status'),
       reps.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'data' },
@@ -3854,11 +3898,30 @@ PAGES.earnings = async () => {
     card({}, cardHead('Payments received'),
       pays.length ? h('div', { class: 'list' }, pays.map((p) => h('div', { class: `rev${p.voided_at ? ' voided' : ''}` },
         h('div', { class: 'row' }, h('strong', {}, money(p.amount)), h('span', { class: 'spacer' }), h('span', { class: 'muted' }, fmtYMD(p.paid_on))),
-        h('div', { class: 'muted small' }, [p.method, p.reference ? `ref ${p.reference}` : null].filter(Boolean).join(', ') || 'No method recorded'),
+        h('div', { class: 'muted small' }, p.advance_id ? 'Kept from your pay to pay back your advance'
+          : [p.method, p.reference ? `ref ${p.reference}` : null].filter(Boolean).join(', ') || 'No method recorded'),
         p.voided_at ? h('div', { class: 'small' }, `Voided by administrator: ${p.void_reason}`) : null))) : empty('No payments recorded yet.')),
     card({}, cardHead('Rate history'), rates.length ? kv(rates.map((r) => [`From ${fmtYMD(r.effective_from)}`, `${money(r.hourly_rate)}/h${r.note ? ` (${r.note})` : ''}`])) : empty('No rate set yet.')),
   ];
 };
+
+// Earnings & payments: my advances and what is left
+function myAdvancesCard(d) {
+  return card({ class: 'adv-mine' }, cardHead('Advances', 'Money you got before payday. It comes off your pay by itself; your pay stub shows “Advance repayment”.'),
+    h('div', { class: 'adv-top' },
+      h('div', { class: 'adv-fig' }, h('span', { class: 'muted small' }, 'Still to pay back'), h('strong', { class: 'adv-big' }, money(d.left)))),
+    h('div', { class: 'adv-list' }, d.advances.map((a) => {
+      const paid = Number(a.paid), amt = Number(a.amount), pct = Math.min(100, Math.round(paid / amt * 100));
+      return h('div', { class: `adv-card${a.cancelled_at ? ' is-cancelled' : Number(a.left) <= 0 ? ' is-done' : ''}` },
+        h('div', { class: 'adv-row' }, h('strong', { class: 'adv-amt' }, money(amt)), h('span', { class: 'muted small' }, `on ${fmtYMD(a.given_on)}`), h('span', { class: 'spacer' }),
+          a.cancelled_at ? h('span', { class: 'tag' }, 'Closed') : Number(a.left) <= 0 ? h('span', { class: 'tag ok' }, icon('check', 13), 'Paid back') : h('span', { class: 'tag gold' }, `${money(a.left)} left`)),
+        h('div', { class: 'adv-bar', role: 'img', 'aria-label': `${pct}% paid back` }, h('i', { 'data-width': `${pct}%` })),
+        h('div', { class: 'muted small' }, [`${money(paid)} paid back`, !a.cancelled_at && Number(a.left) > 0 ? (a.per_pay ? `${money(a.per_pay)} each pay` : 'the rest comes off your next pay') : null].filter(Boolean).join(' · ')),
+        (a.history || []).length ? h('div', { class: 'adv-hist' }, a.history.map((x) => h('div', { class: 'adv-h' },
+          h('span', { class: 'nowrap' }, fmtYMD(x.on)), h('span', { class: 'ellipsis' }, x.kind === 'pay' ? `From your pay${x.from ? ` (${dayRange(x.from, x.to)})` : ''}` : 'Paid back'),
+          h('strong', { class: 'nowrap' }, money(x.amount))))) : null);
+    })));
+}
 
 // ---------------------------------------------------------------- employee settings
 // Clock designs: a small preview of each, "Preview" (full size, live) and "Use" (Settings and Admin settings)
@@ -6161,8 +6224,12 @@ PAGES['admin/summary'] = async () => {
     if (ids.length) q = q.in('employee_id', ids);
     let uq = S.sb.from('shift_details').select('employee_id,net_minutes,estimated_amount').eq('is_active', false).is('report_id', null);
     if (ids.length) uq = uq.in('employee_id', ids);
-    const [subs, unsub] = await Promise.all([db(q.order('submitted_at', { ascending: st.status === 'submitted' }).limit(1000)), db(uq.limit(10000))]);
-    const toPay = (x) => (x.status === 'paid' ? 0 : Math.max(0, Number(x.current_estimated_amount) - Number(x.amount_paid_total)));
+    const [subs, unsub, advs] = await Promise.all([db(q.order('submitted_at', { ascending: st.status === 'submitted' }).limit(1000)), db(uq.limit(10000)),
+      rpc('admin_advances_due').catch(() => null)]);
+    SUM_ADV = advs?.due || {};
+    const advOf = (x) => (x.status === 'paid' ? 0 : Number(SUM_ADV[x.id] || 0));
+    const toPay = (x) => (x.status === 'paid' ? 0 : Math.max(0, Number(x.current_estimated_amount) - Number(x.amount_paid_total) - advOf(x)));
+    const advTotal = subs.reduce((t, x) => t + advOf(x), 0);
     const paidOf = (x) => Number(x.amount_paid ?? x.amount_paid_total) || 0;
     const mins = subs.reduce((t, x) => t + Number(x.net_minutes), 0);
     const due = subs.reduce((t, x) => t + toPay(x), 0);
@@ -6175,17 +6242,17 @@ PAGES['admin/summary'] = async () => {
     put(totals, splitBoard({ cls: 'pay-board',
       title: st.status === 'paid' ? 'Paid' : st.status === 'submitted' ? 'Waiting for payment' : 'All submitted hours',
       sub: st.status === 'paid' ? 'What you paid, by person' : st.status === 'submitted' ? 'What you owe, by person' : 'Hours, by person',
-      figs: [st.status === 'paid' ? ['Paid', money(paid), `${subs.length} batch${subs.length === 1 ? '' : 'es'}`, 'big'] : st.status === 'submitted' ? ['To pay', money(due), `${subs.length} batch${subs.length === 1 ? '' : 'es'}`, 'big'] : ['Hours', minutesText(mins), `${subs.length} batch${subs.length === 1 ? '' : 'es'}`, 'big'],
+      figs: [st.status === 'paid' ? ['Paid', money(paid), `${subs.length} batch${subs.length === 1 ? '' : 'es'}`, 'big'] : st.status === 'submitted' ? ['To pay', money(due), advTotal > 0 ? `after ${money(advTotal)} of advances` : `${subs.length} batch${subs.length === 1 ? '' : 'es'}`, 'big'] : ['Hours', minutesText(mins), `${subs.length} batch${subs.length === 1 ? '' : 'es'}`, 'big'],
         ['Hours', minutesText(mins), `${perEmp.size} ${perEmp.size === 1 ? 'person' : 'people'}`], ['Not submitted yet', minutesText(um), um ? `about ${money(ue)}` : 'nothing waiting']],
       parts: [...perEmp].map(([id, v]) => ({ label: nameOf(id), value: v })), fmt: st.status === '' ? minutesText : money,
       emptyText: st.status === 'submitted' ? 'Nothing to pay right now.' : 'Nothing here yet.' }));
     // one line per employee
     const rows = new Map();
     const row = (id) => {
-      if (!rows.has(id)) { const e = emps.find((x) => x.employee_id === id); rows.set(id, { id, name: e ? e.display_name || e.full_name : 'Former employee', n: 0, mins: 0, due: 0, paid: 0, um: 0, ue: 0 }); }
+      if (!rows.has(id)) { const e = emps.find((x) => x.employee_id === id); rows.set(id, { id, name: e ? e.display_name || e.full_name : 'Former employee', n: 0, mins: 0, due: 0, adv: 0, paid: 0, um: 0, ue: 0 }); }
       return rows.get(id);
     };
-    for (const x of subs) { const r = row(x.employee_id); r.n += 1; r.mins += Number(x.net_minutes); r.due += toPay(x); if (x.status === 'paid') r.paid += paidOf(x); }
+    for (const x of subs) { const r = row(x.employee_id); r.n += 1; r.mins += Number(x.net_minutes); r.due += toPay(x); r.adv += advOf(x); if (x.status === 'paid') r.paid += paidOf(x); }
     for (const u of unsub) { const r = row(u.employee_id); r.um += Number(u.net_minutes); r.ue += Number(u.estimated_amount) || 0; }
     const list = [...rows.values()].sort((a, b) => a.name.localeCompare(b.name));
     put(byEmp, list.length ? card({}, cardHead(ids.length ? `Selected employees (${ids.length})` : 'By employee', 'Hours and amounts for each person'),
@@ -6196,7 +6263,8 @@ PAGES['admin/summary'] = async () => {
             st.status === 'submitted' && (r.n > 1 || (r.n >= 1 && r.um > 0))
               ? h('button', { class: 'linklike small merge-btn', type: 'button', onclick: () => mergeHoursSheet(r.id, r.name, load) }, icon('swap', 14), ' Merge into one') : null),
           h('td', { class: 'nowrap', 'data-label': 'Hours' }, minutesText(r.mins)),
-          h('td', { class: 'nowrap be-pay', 'data-label': st.status === 'paid' ? 'Paid' : 'To pay' }, h('strong', {}, money(st.status === 'paid' ? r.paid : r.due))),
+          h('td', { class: 'nowrap be-pay', 'data-label': st.status === 'paid' ? 'Paid' : 'To pay' }, h('strong', {}, money(st.status === 'paid' ? r.paid : r.due)),
+            st.status !== 'paid' && r.adv > 0 ? h('div', { class: 'muted small cell-sub adv-sub' }, `−${money(r.adv)} advance`) : null),
           h('td', { class: 'nowrap', 'data-label': 'Not submitted yet' }, r.um ? `${minutesText(r.um)} (${money(r.ue)})` : '—')))),
         list.length > 1 ? h('tfoot', {}, h('tr', {}, h('td', {}, 'Total'), h('td', { class: 'nowrap', 'data-label': 'Hours' }, minutesText(mins)),
           h('td', { class: 'nowrap be-pay', 'data-label': st.status === 'paid' ? 'Paid' : 'To pay' }, money(st.status === 'paid' ? paid : due)), h('td', { class: 'nowrap', 'data-label': 'Not submitted yet' }, um ? `${minutesText(um)} (${money(ue)})` : '—'))) : null))) : null);
@@ -6256,8 +6324,10 @@ function employeePicker(emps, picked, onChange) {
   return btn;
 }
 
+let SUM_ADV = {};   // Summary: what each batch of unpaid hours pays back of an advance (database step BA)
 function summaryCard(x) {
-  const toPay = Math.max(0, Number(x.current_estimated_amount) - Number(x.amount_paid_total));
+  const adv = x.status === 'paid' ? 0 : Number(SUM_ADV[x.id] || 0);
+  const toPay = Math.max(0, Number(x.current_estimated_amount) - Number(x.amount_paid_total) - adv);
   return h('div', { class: 'emp' },
     h('div', { class: 'emp-top' }, h('div', { class: 'avatar' }, initials(x.display_name)),
       h('div', { class: 'emp-main' }, h('div', { class: 'row-title' }, x.display_name),
@@ -6268,6 +6338,7 @@ function summaryCard(x) {
     h('div', { class: 'row gap-sm wrap-row' }, submissionStatus(x),
       x.missing_rate && x.status !== 'paid' ? h('span', { class: 'tag warn' }, 'Wage rate missing') : null,
       x.is_auto ? h('span', { class: 'tag auto' }, icon('clock', 13), 'Auto-submitted') : null,
+      adv > 0 ? h('span', { class: 'tag gold adv-tag' }, icon('wallet', 13), `Advance −${money(adv)}`) : null,
       x.changed_after_submission ? h('span', { class: 'tag warn' }, 'Corrected') : null,
       h('span', { class: 'muted small' }, `${x.is_auto ? 'auto-submitted' : 'submitted'} ${fmtDateTime(x.submitted_at)}`)),
     h('div', { class: 'row gap-sm wrap-row' },
@@ -6279,13 +6350,16 @@ function summaryCard(x) {
 
 async function markPaidSheet(x) {
   if (x.has_returned) return toast('Some of these hours were returned for review. They must be resubmitted before they can be paid.', 'bad');
+  const advs = await rpc('admin_advances_due').catch(() => null);
+  const keep = Number(advs?.due?.[x.id] || 0), owes = Number(advs?.left?.[x.employee_id] || 0);
   if (x.missing_rate) {
     // no wage rate for some of these days: mark them paid anyway, with the amount you paid (or none)
     const reqId0 = uuid();
     const methods0 = (S.settings.payment_methods || '').split(',').map((m) => m.trim()).filter(Boolean);
     const v0 = await formSheet({ title: `Mark ${x.display_name}’s hours as paid`, confirm: 'Mark as paid',
       notice: h('div', { class: 'stack' }, kv([['Dates', `${fmtYMD(x.period_start)} – ${fmtYMD(x.period_end)}`], ['Hours', `${minutesText(x.current_net_minutes)} (${hoursDec(x.current_net_minutes)} h)`]]),
-        h('div', { class: 'notice info small' }, `${x.display_name} has no wage rate for some of these days, so Shiftora can’t work out the amount. You can still mark the hours paid. Enter what you paid if you want it recorded.`)),
+        h('div', { class: 'notice info small' }, `${x.display_name} has no wage rate for some of these days, so Shiftora can’t work out the amount. You can still mark the hours paid. Enter what you paid if you want it recorded.`),
+        owes > 0 ? h('div', { class: 'notice warn small' }, `${x.display_name} has ${money(owes)} of advances left. Nothing comes off hours without a wage rate, so take it off what you pay yourself if you want to.`) : null),
       fields: [
         { name: 'date', label: 'Payment date', type: 'date', value: todayYMD(), required: true },
         { name: 'amount', label: 'Amount paid (optional)', type: 'number', step: '0.01', min: 0, inputmode: 'decimal', placeholder: 'e.g. 1500' },
@@ -6301,11 +6375,14 @@ async function markPaidSheet(x) {
     return;
   }
   const reqId = uuid();
-  const toPay = Math.max(0, Number(x.current_estimated_amount) - Number(x.amount_paid_total));
+  const gross = Math.max(0, Number(x.current_estimated_amount) - Number(x.amount_paid_total));
+  const toPay = Math.max(0, gross - keep);
   const methods = (S.settings.payment_methods || '').split(',').map((m) => m.trim()).filter(Boolean);
   const v = await formSheet({ title: `Mark ${x.display_name}’s hours as paid`, confirm: 'Mark as paid',
-    notice: kv([['Dates', `${fmtYMD(x.period_start)} – ${fmtYMD(x.period_end)}`], ['Hours', `${minutesText(x.current_net_minutes)} (${hoursDec(x.current_net_minutes)} h)`],
-      ['Amount', h('strong', {}, money(toPay))], Number(x.amount_paid_total) > 0 ? ['Already paid', money(x.amount_paid_total)] : null]),
+    notice: h('div', { class: 'stack' }, kv([['Dates', `${fmtYMD(x.period_start)} – ${fmtYMD(x.period_end)}`], ['Hours', `${minutesText(x.current_net_minutes)} (${hoursDec(x.current_net_minutes)} h)`],
+      keep > 0 ? ['The hours come to', money(gross)] : null, keep > 0 ? ['Advance paid back', `−${money(keep)}`] : null,
+      [keep > 0 ? 'You pay' : 'Amount', h('strong', {}, money(toPay))], Number(x.amount_paid_total) > 0 ? ['Already paid', money(x.amount_paid_total)] : null]),
+      keep > 0 ? h('div', { class: 'notice info small adv-note' }, `${money(keep)} pays back ${x.display_name}’s advance (it shows as “Advance repayment”).${owes - keep > 0 ? ` ${money(owes - keep)} will still be left.` : ' That’s the last of it.'}`) : null),
     fields: [
       { name: 'date', label: 'Payment date', type: 'date', value: todayYMD(), required: true },
       { name: 'method', label: 'Method', type: 'select', options: [['', 'Not specified'], ...methods.map((m) => [m, m])] },
@@ -6313,7 +6390,7 @@ async function markPaidSheet(x) {
     ] });
   if (!v) return;
   const r = await act(null, () => rpc('admin_mark_submission_paid', { p_submission_id: x.id, p_paid_on: v.date, p_method: v.method || null,
-    p_reference: v.ref || null, p_note: null, p_request_id: reqId }), 'Marked as paid');
+    p_reference: v.ref || null, p_note: null, p_request_id: reqId }), keep > 0 ? `Marked as paid — ${money(keep)} went to the advance` : 'Marked as paid');
   if (r !== undefined) route();
 }
 
@@ -6321,7 +6398,7 @@ async function markPaidSheet(x) {
 PAGES['admin/employees'] = async () => {
   const cs = await companySettings();
   const [emps, reqs] = await Promise.all([employeeList(),
-    db(S.sb.from('access_requests').select('*').eq('status', 'pending').order('requested_at', { ascending: false })), loadPolicyOverview()]);
+    db(S.sb.from('access_requests').select('*').eq('status', 'pending').order('requested_at', { ascending: false })), loadPolicyOverview(), loadPeoplePlans()]);
   await loadAutoClock(emps);
   const name = h('input', { type: 'text', required: true, maxlength: 120, placeholder: 'Full name' });
   const email = h('input', { type: 'email', required: true, placeholder: 'name@gmail.com', autocapitalize: 'none' });
@@ -6390,7 +6467,8 @@ function employeeCard(e) {
         h('div', { class: 'row-title' }, e.display_name || e.full_name, e.display_name && e.display_name !== e.full_name ? h('span', { class: 'muted' }, ` (${e.full_name})`) : null),
         h('div', { class: 'row-sub' }, `#${e.employee_number}, ${e.google_email || 'no Google account'}${e.job_title ? `, ${e.job_title}` : ''}`),
         h('div', { class: 'row gap-sm wrap-row', style: 'margin-top:6px' }, chip(e.status), e.role === 'admin' ? h('span', { class: 'tag gold' }, 'Administrator') : null,
-          e.is_linked ? null : h('span', { class: 'tag' }, 'Hasn’t signed in yet'), isMe ? h('span', { class: 'tag' }, 'You') : null, policyTag(e), autoClockTag(e))),
+          e.is_linked ? null : h('span', { class: 'tag' }, 'Hasn’t signed in yet'), isMe ? h('span', { class: 'tag' }, 'You') : null, policyTag(e), autoClockTag(e),
+          planTag(e), advanceTag(e))),
       h('div', { class: 'emp-side' },
         e.active_shift_id ? h('div', { class: 'on-pill' }, h('span', { class: 'pulse' }), elapsedNode(e.active_since, 'mono')) : h('div', { class: 'muted small' }, 'Off the clock'),
         h('div', { class: 'small' }, e.current_rate ? `${money(e.current_rate)}/h` : h('span', { class: 'tag warn' }, 'No rate')))),
@@ -6401,9 +6479,12 @@ function employeeCard(e) {
       h('button', { class: 'btn btn-sm', onclick: () => setRateSheet(e) }, 'Set wage rate'),
       h('button', { class: 'btn btn-sm', onclick: () => { AF.employee = e.employee_id; go('admin/hours'); } }, 'View hours'),
       h('button', { class: 'btn btn-sm', onclick: () => employeeSafetySheet(e) }, icon('shield', 16), 'Safety checklists'),
+      PP.ready ? h('button', { class: 'btn btn-sm', onclick: () => advancesSheet(e) }, icon('wallet', 16), 'Advances') : null,
       policyButton(e),
       e.status === 'active' ? autoClockButton(e) : null,
       isMe ? null : [
+        PP.plans.has(e.employee_id) ? h('button', { class: 'btn btn-sm', onclick: () => cancelPlan(e) }, icon('close', 16),
+          PP.plans.get(e.employee_id).change_status ? 'Cancel planned change' : 'Remove return day') : null,
         e.status !== 'active' ? h('button', { class: 'btn btn-sm', onclick: () => setStatus(e, 'active') }, 'Reactivate') : null,
         e.status === 'active' ? h('button', { class: 'btn btn-sm', onclick: () => setStatus(e, 'suspended') }, 'Suspend') : null,
         e.status !== 'disabled' ? h('button', { class: 'btn btn-sm btn-danger', onclick: () => setStatus(e, 'disabled') }, 'Deactivate') : null,
@@ -6454,6 +6535,7 @@ async function setRateSheet(e) {
 }
 
 async function setStatus(e, status) {
+  if (PP.ready) return planStatus(e, status);
   const label = { active: 'Reactivate', suspended: 'Suspend', disabled: 'Deactivate' }[status];
   const text = { active: `${e.full_name} will be able to sign in again.`,
     suspended: `${e.full_name} is blocked immediately. Records are kept; you can reactivate later.`,
@@ -6463,6 +6545,158 @@ async function setStatus(e, status) {
   if (!v) return;
   if (await act(null, () => rpc('admin_set_status', { p_employee_id: e.employee_id, p_status: status, p_reason: v.reason || null }), 'Status updated') !== undefined) route();
 }
+// ---- planned suspension / deactivation, a day to come back, and advances (database step BA)
+const PP = { ready: false, plans: new Map(), left: {} };
+async function loadPeoplePlans() {
+  try {
+    const [plans, due] = await Promise.all([rpc('admin_access_plans'), rpc('admin_advances_due')]);
+    PP.plans = new Map((plans || []).map((x) => [x.employee_id, x])); PP.left = due?.left || {}; PP.ready = true;
+  } catch { PP.plans = new Map(); PP.left = {}; PP.ready = false; }   // database step BA not run yet
+}
+function planTag(e) {
+  const p = PP.plans.get(e.employee_id);
+  if (!p) return null;
+  if (p.change_status) return h('span', { class: 'tag warn plan-tag' }, icon('calendar', 13),
+    `${p.change_status === 'suspended' ? 'Suspended' : 'Access ends'} after ${shortDay(p.last_day)}${p.back_on ? `, back ${shortDay(p.back_on)}` : ''}`);
+  return p.back_on && e.status !== 'active' ? h('span', { class: 'tag plan-tag' }, icon('calendar', 13), `Back on ${shortDay(p.back_on)}`) : null;
+}
+function advanceTag(e) {
+  const l = Number(PP.left[e.employee_id] || 0);
+  return l > 0 ? h('span', { class: 'tag gold adv-tag' }, icon('wallet', 13), `Advance: ${money(l)} left`) : null;
+}
+async function planStatus(e, status) {
+  const name = e.display_name || e.full_name;
+  const today = todayYMD();
+  const label = { active: 'Reactivate', suspended: 'Suspend', disabled: 'Deactivate' }[status];
+  const fields = status === 'active' ? [
+    { name: 'when', label: 'When', type: 'select', options: [['now', 'Right away'], ['day', 'On a day']] },
+    { name: 'back', label: 'Access again from', type: 'date', min: addDays(today, 1), value: addDays(today, 1), required: true, showIf: (v) => v.when === 'day',
+      help: 'They can sign in again from the start of this day.' },
+  ] : [
+    { name: 'when', label: 'When', type: 'select', options: [['now', 'Right away'], ['day', 'At the end of a day']] },
+    { name: 'last', label: 'Last day with access', type: 'date', min: today, value: today, required: true, showIf: (v) => v.when === 'day',
+      help: 'They can use Shiftora until midnight at the end of this day. After that, no access.' },
+    status === 'suspended' ? { name: 'back', label: 'Back to work on (optional)', type: 'date', min: addDays(today, 1),
+      help: 'Their access comes back by itself on this day. Leave it empty to keep them suspended until you reactivate them.' } : null,
+    { name: 'reason', label: 'Reason (visible to admins)', max: 300 },
+  ].filter(Boolean);
+  const text = { active: `${name} will be able to sign in again.`,
+    suspended: `${name} can’t sign in while suspended. Records are kept; you can reactivate them any time.`,
+    disabled: `${name} loses access (e.g. no longer employed). All their records are kept for at least ${S.settings.retention_years} years.` }[status];
+  const v = await formSheet({ title: `${label} ${name}?`, text, danger: status !== 'active', confirm: label, fields,
+    validate: (o) => {
+      if (status === 'active') return o.when === 'day' && !(o.back > today) ? 'Choose a day after today.' : null;
+      if (o.when === 'day' && !(o.last >= today)) return 'Choose today or a later day.';
+      const start = o.when === 'day' ? addDays(o.last, 1) : today;
+      if (o.back && !(o.back > start)) return 'The day they come back must be after the suspension starts.';
+      return null;
+    } });
+  if (!v) return;
+  const planned = v.when === 'day';
+  const ok = await act(null, () => rpc('admin_plan_status', { p_employee_id: e.employee_id, p_status: status,
+    p_last_day: status !== 'active' && v.when === 'day' ? v.last : null, p_back_on: (v.back || null), p_reason: v.reason || null }),
+    !planned ? 'Status updated'
+      : status === 'active' ? `${name} has access again from ${shortDay(v.back)}`
+      : `Planned: ${name}’s access ends after ${shortDay(v.last)}`);
+  if (ok !== undefined) route();
+}
+async function cancelPlan(e) {
+  const p = PP.plans.get(e.employee_id);
+  const name = e.display_name || e.full_name;
+  const what = p?.change_status ? `${p.change_status === 'suspended' ? 'The suspension' : 'The end of access'} after ${shortDay(p.last_day)} is cancelled. ${name} keeps access.`
+    : `${name} stays ${STATUS_LABEL[e.status]?.toLowerCase() || 'without access'} until you reactivate them.`;
+  if (!(await formSheet({ title: p?.change_status ? 'Cancel the planned change?' : 'Remove the return day?', text: what, confirm: p?.change_status ? 'Cancel planned change' : 'Remove return day', cancel: 'Keep it' }))) return;
+  if (await act(null, () => rpc('admin_cancel_status_plan', { p_employee_id: e.employee_id }), 'Done') !== undefined) route();
+}
+
+// Employees → Advances: money given before payday, paid back by itself from the next pay (all of it, or a set amount each pay)
+async function advancesSheet(e) {
+  const name = e.display_name || e.full_name;
+  let changed = false;
+  const sheet = openSheet({ title: `Advances — ${name}`, wide: true, onClose: () => { if (changed) route(); } });
+  const body = h('div', { class: 'stack adv-sheet' });
+  add(sheet.body, body);
+  const run = async (fn, msg) => { const r = await act(null, fn, msg); if (r !== undefined) { changed = true; draw(r); } };
+  const ruleText = (a) => (a.per_pay ? `${money(a.per_pay)} each pay` : 'All of it from the next pay');
+  const addFlow = async () => {
+    const v = await formSheet({ title: `Add an advance for ${name}`, confirm: 'Add advance',
+      notice: h('div', { class: 'notice info small' }, 'It comes off the next pay by itself, and the pay stub shows “Advance repayment”. If one pay isn’t enough, the rest comes off the pay after that.'),
+      fields: [
+        { name: 'amount', label: `Amount (${S.settings.currency_code || 'CAD'})`, type: 'number', step: '0.01', min: 0.01, inputmode: 'decimal', required: true, placeholder: 'e.g. 500' },
+        { name: 'given', label: 'Day you gave it', type: 'date', value: todayYMD(), maxValue: todayYMD(), required: true },
+        { name: 'how', label: 'Pay it back', type: 'select', options: [['all', 'All of it from the next pay'], ['set', 'A set amount each pay']] },
+        { name: 'per', label: 'Amount each pay', type: 'number', step: '0.01', min: 0.01, inputmode: 'decimal', required: true, placeholder: 'e.g. 100', showIf: (o) => o.how === 'set' },
+        { name: 'note', label: 'Note (optional)', max: 300, placeholder: 'e.g. Rent help' },
+      ],
+      validate: (o) => (!(Number(o.amount) > 0) ? 'Enter the amount.' : o.how === 'set' && !(Number(o.per) > 0) ? 'Enter the amount each pay.' : null) });
+    if (v) run(() => rpc('admin_add_advance', { p_employee: e.employee_id, p_amount: Number(v.amount), p_given_on: v.given,
+      p_per_pay: v.how === 'set' ? Number(v.per) : null, p_note: v.note || null, p_request_id: uuid() }), 'Advance added');
+  };
+  const changeFlow = async (a) => {
+    const v = await formSheet({ title: 'Change this advance', confirm: 'Save',
+      fields: [
+        { name: 'amount', label: 'Amount of the advance', type: 'number', step: '0.01', min: 0.01, inputmode: 'decimal', value: Number(a.amount).toFixed(2), required: true },
+        { name: 'how', label: 'Pay it back', type: 'select', options: a.per_pay ? [['set', 'A set amount each pay'], ['all', 'All of it from the next pay']] : [['all', 'All of it from the next pay'], ['set', 'A set amount each pay']] },
+        { name: 'per', label: 'Amount each pay', type: 'number', step: '0.01', min: 0.01, inputmode: 'decimal', value: a.per_pay ? Number(a.per_pay).toFixed(2) : '', required: true, showIf: (o) => o.how === 'set' },
+        { name: 'note', label: 'Note (optional)', max: 300, value: a.note || '' },
+      ],
+      validate: (o) => (!(Number(o.amount) > 0) ? 'Enter the amount.' : o.how === 'set' && !(Number(o.per) > 0) ? 'Enter the amount each pay.' : null) });
+    if (v) run(() => rpc('admin_change_advance', { p_advance: a.id, p_amount: Number(v.amount), p_per_pay: v.how === 'set' ? Number(v.per) : null, p_note: v.note || null }), 'Advance changed');
+  };
+  const paybackFlow = async (a) => {
+    const v = await formSheet({ title: 'Paid back another way', confirm: 'Save', text: `For money ${name} gave back to you (cash, a transfer …). ${money(a.left)} is left.`,
+      fields: [
+        { name: 'amount', label: 'Amount paid back', type: 'number', step: '0.01', min: 0.01, maxValue: Number(a.left), inputmode: 'decimal', value: Number(a.left).toFixed(2), required: true },
+        { name: 'day', label: 'Day', type: 'date', value: todayYMD(), maxValue: todayYMD(), required: true },
+        { name: 'note', label: 'How (optional)', max: 300, placeholder: 'e.g. Cash' },
+      ] });
+    if (v) run(() => rpc('admin_advance_payback', { p_advance: a.id, p_amount: Number(v.amount), p_paid_on: v.day, p_note: v.note || null, p_request_id: uuid() }), 'Saved');
+  };
+  const cancelFlow = async (a) => {
+    const v = await formSheet({ title: 'Cancel what’s left?', danger: true, confirm: 'Cancel what’s left', cancel: 'Keep it',
+      text: `${money(a.left)} will no longer come off ${name}’s pay. Use this for a mistake, or if you let them keep it.`,
+      fields: [{ name: 'reason', label: 'Reason (optional)', max: 300 }] });
+    if (v) run(() => rpc('admin_cancel_advance', { p_advance: a.id, p_reason: v.reason || null }), 'Cancelled');
+  };
+  function draw(d) {
+    const list = d.advances || [];
+    put(body,
+      h('div', { class: 'adv-top' },
+        h('div', { class: 'adv-fig' }, h('span', { class: 'muted small' }, 'Still to pay back'), h('strong', { class: 'adv-big' }, money(d.left))),
+        h('div', { class: 'adv-fig' }, h('span', { class: 'muted small' }, 'From unpaid hours'), h('strong', {}, money(d.next))),
+        h('button', { class: 'btn btn-primary adv-add', type: 'button', onclick: addFlow }, icon('plus', 18), 'Add an advance')),
+      h('p', { class: 'muted small' }, 'Advances come off the next pay by themselves, oldest first. You see it in Summary and on Mark as paid; the pay stub shows “Advance repayment”.'),
+      list.length ? h('div', { class: 'adv-list' }, list.map((a) => {
+        const paid = Number(a.paid), amt = Number(a.amount), pct = Math.min(100, Math.round(paid / amt * 100));
+        const done = !a.cancelled_at && Number(a.left) <= 0;
+        return h('div', { class: `adv-card${a.cancelled_at ? ' is-cancelled' : done ? ' is-done' : ''}` },
+          h('div', { class: 'adv-row' }, h('strong', { class: 'adv-amt' }, money(amt)), h('span', { class: 'muted small' }, `given ${fmtYMD(a.given_on)}`),
+            h('span', { class: 'spacer' }),
+            a.cancelled_at ? h('span', { class: 'tag' }, 'Cancelled') : done ? h('span', { class: 'tag ok' }, icon('check', 13), 'Paid back') : h('span', { class: 'tag gold' }, `${money(a.left)} left`)),
+          h('div', { class: 'adv-bar', role: 'img', 'aria-label': `${pct}% paid back` }, h('i', { 'data-width': `${pct}%` })),
+          h('div', { class: 'muted small' }, [`${money(paid)} paid back`, a.cancelled_at ? null : ruleText(a),
+            !a.cancelled_at && Number(a.next) > 0 ? `${money(a.next)} from unpaid hours` : null].filter(Boolean).join(' · ')),
+          a.note ? h('div', { class: 'small' }, a.note) : null,
+          a.cancelled_at ? h('div', { class: 'muted small' }, `Cancelled ${fmtYMD(String(a.cancelled_at).slice(0, 10))}: ${money(a.cancelled_left || 0)} no longer owed${a.cancel_reason ? ` (${a.cancel_reason})` : ''}`) : null,
+          (a.history || []).length ? h('div', { class: 'adv-hist' }, a.history.map((x) => h('div', { class: 'adv-h' },
+            h('span', { class: 'nowrap' }, fmtYMD(x.on)),
+            h('span', { class: 'ellipsis' }, x.kind === 'pay' ? `From pay${x.from ? ` (${dayRange(x.from, x.to)})` : ''}` : `Paid back${x.note ? `: ${x.note}` : ''}`),
+            h('strong', { class: 'nowrap' }, money(x.amount)),
+            x.kind === 'other' && !a.cancelled_at ? h('button', { class: 'linklike small', type: 'button', onclick: async () => {
+              if (await formSheet({ title: 'Undo this payback?', text: `${money(x.amount)} goes back on the advance.`, confirm: 'Undo', cancel: 'Keep it' }))
+                run(() => rpc('admin_undo_advance_payback', { p_payback: x.id, p_reason: 'Undone' }), 'Undone');
+            } }, 'Undo') : null))) : null,
+          !a.cancelled_at && Number(a.left) > 0 ? h('div', { class: 'row gap-sm wrap-row' },
+            h('button', { class: 'btn btn-sm', type: 'button', onclick: () => changeFlow(a) }, 'Change'),
+            h('button', { class: 'btn btn-sm', type: 'button', onclick: () => paybackFlow(a) }, 'Paid back another way'),
+            h('button', { class: 'btn btn-sm btn-ghost', type: 'button', onclick: () => cancelFlow(a) }, 'Cancel what’s left')) : null);
+      })) : empty(`No advances yet. Add one when you give ${name} money before payday.`));
+  }
+  put(body, h('div', { class: 'spinner' }));
+  try { draw(await rpc('admin_advances', { p_employee: e.employee_id })); }
+  catch (err) { put(body, h('div', { class: 'notice bad' }, friendlyError(err))); }
+}
+
 async function setRole(e) {
   const to = e.role === 'admin' ? 'employee' : 'admin';
   const v = await formSheet({ title: to === 'admin' ? `Make ${e.full_name} an administrator?` : `Make ${e.full_name} a regular employee?`,
@@ -7768,6 +8002,43 @@ PAGES['admin/settings'] = async () => {
     draw();
     return h('div', { class: 'stack lunch-limit' }, f, chips);
   };
+  // Employee ID numbers: each company chooses its own start (empty = 1, 2, 3 … as before)
+  const idSection = () => {
+    if (!('employee_id_start' in cs)) return section('Employee ID numbers', 'Choose the number employee IDs start from',
+      h('div', { class: 'notice info' }, 'Run database step BA first (Data & backups → Setup and server code).'));
+    const inp = h('input', { type: 'number', min: 1, max: 99999999, step: 1, inputmode: 'numeric', placeholder: 'e.g. 1000', 'aria-label': 'Employee IDs start from' });
+    inp.value = cs.employee_id_start ?? '';
+    const prev = h('div', { class: 'id-preview' });
+    const now = h('p', { class: 'muted small' });
+    const btn = h('button', { class: 'btn btn-primary', type: 'button' }, icon('check', 18), 'Use these numbers');
+    const sync = () => {
+      const v = Number(inp.value), ok = Number.isInteger(v) && v >= 1 && v <= 99999999;
+      put(prev, ...(ok ? [h('span', { class: 'muted small' }, 'First employee'), h('strong', {}, `#${v * 10 + 1}`), h('span', { class: 'muted small' }, 'then'),
+        h('strong', {}, `#${v * 10 + 2}`), h('strong', {}, `#${v * 10 + 3}`), h('span', { class: 'muted small' }, '… each new employee adds 1')]
+        : [h('span', { class: 'muted small' }, 'Type the number IDs start from. Example: 1000 gives #10001, #10002, #10003 …')]));
+      btn.disabled = !ok || v === Number(cs.employee_id_start);
+      now.textContent = cs.employee_id_start ? `Now: IDs start from ${cs.employee_id_start} (first employee #${Number(cs.employee_id_start) * 10 + 1}).` : 'Now: IDs are 1, 2, 3 … (no start number chosen).';
+    };
+    inp.addEventListener('input', sync);
+    btn.addEventListener('click', async () => {
+      const v = Number(inp.value);
+      const emps = (await employeeList()).slice().sort((a, b) => a.employee_number - b.employee_number);
+      const ok = await formSheet({ title: 'Give everyone a new employee ID?', confirm: 'Use these numbers',
+        text: 'Everyone gets a new ID in the order of the Employees list. New employees continue after the last one. Pay stubs already made keep the ID printed on them.',
+        notice: h('div', { class: 'id-list' }, emps.slice(0, 6).map((e, i) => h('div', { class: 'id-row' },
+          h('span', { class: 'ellipsis' }, e.display_name || e.full_name), h('span', { class: 'muted' }, `#${e.employee_number}`), icon('forward', 14), h('strong', {}, `#${v * 10 + i + 1}`))),
+          emps.length > 6 ? h('div', { class: 'muted small' }, `… and ${emps.length - 6} more`) : null) });
+      if (!ok) return;
+      const r = await act(btn, () => rpc('admin_set_employee_id_start', { p_start: v }), null);
+      if (r === undefined) return;
+      cs.employee_id_start = v; S.settings.employee_id_start = v; sync();
+      toast(`Employee IDs updated: ${r.renumbered} ${r.renumbered === 1 ? 'person' : 'people'}. The next new employee gets #${r.next}.`);
+    });
+    sync();
+    return section('Employee ID numbers', 'The number employee IDs start from. Each company chooses its own.',
+      h('label', { class: 'field' }, h('span', {}, 'Employee IDs start from'), inp), prev,
+      h('div', { class: 'row gap-sm wrap-row' }, btn), now);
+  };
   const autoSection = () => {
     const hrs = Array.from({ length: 24 }, (_, i) => [i, `${String(i).padStart(2, '0')}:00`]);
     const wk = field('auto_submit_weekday', 'Day of the week', 'select', { options: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map((d, i) => [i, d]) });
@@ -8129,6 +8400,7 @@ PAGES['admin/settings'] = async () => {
       policyEditor())
       : section('Work app policy', 'What the app records, accepted by every employee', h('div', { class: 'notice info' }, 'Run database step AB first (Data & backups → Setup and server code).')),
     section('Sounds and haptics', 'Chimes and phone taps. Just for you, saved on this device; each employee chooses in their own Settings.', soundControls()),
+    idSection(),
     h('div', { class: 'grid-2' },
       section('Company name and logo', 'Shown at the top of the app for everyone, and on reports, PDFs and exports',
         field('company_name', 'Company name', 'text', { maxlength: 120, help: 'Saved by itself a moment after you stop typing.' }), field('contact_email', 'Contact email', 'email'),
@@ -13981,6 +14253,7 @@ const CODE = [
   ['sql-update50', 'Database step AX — photos from IncAtor’s Job Photos go into Snapora', 'Run once, after step AW.'],
   ['sql-update51', 'Database step AY — merges catch new clock-ins, Completed when the crew moves on, “Fixed”', 'Run once, after step AX.'],
   ['sql-update52', 'Database step AZ — the employees’ home screen (Night, Aurora, Sunrise, Carbon, Timeline or Simple)', 'Run once, after step AY. Ran the first version already? Run this one too.'],
+  ['sql-update53', 'Database step BA — advances, planned suspensions and employee ID numbers', 'Run once, after step AZ.'],
   ['sql-admin', 'Make yourself the first administrator', 'Edit the two values, then run once.'],
   ['fn-drive-backup', 'Backup function (drive-backup)', 'Paste into a new Supabase Edge Function named drive-backup.'],
   ['fn-push-alerts', 'Phone alerts function (push-alerts)', 'Paste into a new Supabase Edge Function named push-alerts. Turn “Verify JWT” off.'],
