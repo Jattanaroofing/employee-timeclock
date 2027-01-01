@@ -25,7 +25,7 @@ const SNAP_START_LEN = history.length;   // where this visit started in the brow
 const SNAP_EMBED = SNAP_ONLY && (() => { try { return window.parent !== window && !!window.parent.IncSnapora; } catch { return false; } })();
 let snapTone = new URLSearchParams(location.search).get('tone') === 'light' ? 'light' : 'dark';
 if (SNAP_EMBED) document.documentElement.classList.add('snap-embed');
-const APP_VERSION = 'Update 81';   // shown at the bottom of Settings and Admin settings
+const APP_VERSION = 'Update 82';   // shown at the bottom of Settings and Admin settings
 // Shiftora is uploaded as index.html + app.js + styles.css + setup/: they must all come from the same update.
 // (GitHub can serve an older copy for up to 10 minutes right after an upload.)
 const HTML_BUILD = document.documentElement.dataset.build || '';
@@ -14299,6 +14299,7 @@ const CODE = [
   ['sql-update51', 'Database step AY — merges catch new clock-ins, Completed when the crew moves on, “Fixed”', 'Run once, after step AX.'],
   ['sql-update52', 'Database step AZ — the employees’ home screen (Night, Aurora, Sunrise, Carbon, Timeline or Simple)', 'Run once, after step AY. Ran the first version already? Run this one too.'],
   ['sql-update53', 'Database step BA — advances, planned suspensions and employee ID numbers', 'Run once, after step AZ.'],
+  ['sql-update54', 'Database step BB — planned access changes are for admins only', 'Run once, after step BA.'],
   ['sql-admin', 'Make yourself the first administrator', 'Edit the two values, then run once.'],
   ['fn-drive-backup', 'Backup function (drive-backup)', 'Paste into a new Supabase Edge Function named drive-backup.'],
   ['fn-push-alerts', 'Phone alerts function (push-alerts)', 'Paste into a new Supabase Edge Function named push-alerts. Turn “Verify JWT” off.'],
