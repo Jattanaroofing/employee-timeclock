@@ -25,7 +25,7 @@ const SNAP_START_LEN = history.length;   // where this visit started in the brow
 const SNAP_EMBED = SNAP_ONLY && (() => { try { return window.parent !== window && !!window.parent.IncSnapora; } catch { return false; } })();
 let snapTone = new URLSearchParams(location.search).get('tone') === 'light' ? 'light' : 'dark';
 if (SNAP_EMBED) document.documentElement.classList.add('snap-embed');
-const APP_VERSION = 'Update 79';   // shown at the bottom of Settings and Admin settings
+const APP_VERSION = 'Update 80';   // shown at the bottom of Settings and Admin settings
 // Shiftora is uploaded as index.html + app.js + styles.css + setup/: they must all come from the same update.
 // (GitHub can serve an older copy for up to 10 minutes right after an upload.)
 const HTML_BUILD = document.documentElement.dataset.build || '';
@@ -2349,35 +2349,30 @@ function simpleClock(figs = [], opts = {}) {
   else every(1000, paint);
   return el;
 }
-// Not clocked in: where the phone is right now (the street a clock-in would use). It never makes the phone ask
-// for location by itself: when location isn't allowed yet, a button asks. It uses the same location the
-// app already gets ready for clocking in, so it adds no extra tracking.
+// Not clocked in: the address where the phone is right now (the street a clock-in would use). Always shown:
+// if location isn't allowed yet, the phone asks right away. Location is only used while this card is on the
+// screen and the app is open, the same location the app already gets ready for clocking in.
 function hereChip(opts = {}) {
   if (opts.preview) return h('div', { class: 'here-chip found' }, h('span', { class: 'here-ic' }, icon('pin', 16)),
     h('span', { class: 'here-txt' }, h('span', { class: 'here-lbl' }, 'You’re at'), h('strong', {}, '17 Street, Kelowna')));
   if (S.settings?.location_mode === 'manual_only' || !navigator.geolocation || !window.isSecureContext) return null;
   const el = h('div', { class: 'here-chip', role: 'status', 'aria-live': 'polite' });
-  let pst = null, shown = '', lastKey = '', asked = false, tick = 0;
+  let pst = null, shown = '', lastKey = '', tick = 0, since = Date.now();
   const place = (p) => (p?.street ? `${p.street}${p.locality ? `, ${p.locality}` : ''}` : '');
   const draw = (cls, ...kids) => { el.className = `here-chip ${cls}`; put(el, ...kids); };
-  const askBtn = (label) => h('button', { class: 'here-btn', type: 'button', onclick: async () => {
-    asked = true; draw('finding', h('span', { class: 'here-ic spin-dot' }), h('span', { class: 'here-txt' }, 'Finding where you are…'));
-    await warmLocation({ ask: true, minutes: 5 });
-  } }, icon('pin', 16), label);
+  const finding = (txt) => draw('finding', h('span', { class: 'here-ic spin-dot' }), h('span', { class: 'here-txt' }, txt));
   const paint = async () => {
     if (!el.isConnected && el.dataset.on) { clearInterval(tick); return; }
     if (el.isConnected) el.dataset.on = '1';
     const perm = pst?.state || 'unknown';   // follows the phone's setting live
     const f = WARM.fix;
-    // an old position (the app was in the background, or the 2-minute warm-up ended): get a fresh one
-    if ((perm === 'granted' || asked) && WARM.id === null && (!f || Date.now() - f.at > 60000)) warmLocation();
+    // no position yet, or an old one (the app was in the background, or the warm-up ended): get a fresh one.
+    // Not allowed yet: the phone asks (it asks only once; after that it follows the phone's setting).
+    if (perm !== 'denied' && WARM.id === null && (!f || Date.now() - f.at > 60000)) warmLocation({ ask: perm !== 'granted' });
     if (perm === 'denied' && !f) return draw('off', h('span', { class: 'here-ic' }, icon('alert', 16)),
       h('span', { class: 'here-txt' }, 'Location is off for Shiftora'),
       h('button', { class: 'here-btn', type: 'button', onclick: () => { const sh = openSheet({ title: 'Turn on location' }); add(sh.body, locationFixSteps()); } }, 'How to turn it on'));
-    if (!f) {
-      if (perm === 'granted' || (asked && perm !== 'denied')) return shown ? null : draw('finding', h('span', { class: 'here-ic spin-dot' }), h('span', { class: 'here-txt' }, 'Finding where you are…'));
-      return draw('ask', askBtn('Show where I am'));
-    }
+    if (!f) return shown ? null : finding(Date.now() - since > 20000 ? 'Still finding your address… (outside or near a window helps)' : 'Finding your address…');
     const key = `${f.latitude.toFixed(4)},${f.longitude.toFixed(4)}`;   // about 10 m
     if (key === lastKey) return;
     lastKey = key;
@@ -2392,7 +2387,7 @@ function hereChip(opts = {}) {
         h('span', { class: 'here-acc' }, `about ${Math.round(f.accuracy)} m`)));
   };
   (async () => {
-    try { pst = await navigator.permissions.query({ name: 'geolocation' }); } catch { /* Safari without this: a button asks */ }
+    try { pst = await navigator.permissions.query({ name: 'geolocation' }); } catch { /* without this, the phone simply asks */ }
     paint();
     tick = every(1500, paint);
   })();
