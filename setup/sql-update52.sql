@@ -1,12 +1,12 @@
 -- =====================================================================
---  SHIFTORA — DATABASE STEP AZ: the employees' home screen (Shift, Bold or Simple)
+--  SHIFTORA — DATABASE STEP AZ: the employees' home screen
 --  Run AFTER step AY. SQL Editor -> New query -> paste -> Run.
 --  (If Supabase shows a warning pop-up, choose "Run without RLS".)
+--  Ran the first version of step AZ already? Run this one too: it only adds the new home screens.
 --
---  Adds one company setting: which home screen your employees see (Admin settings → Employee home screen).
---    shift  = the new big clock screen (the default)
---    bold   = the clock with bold, colourful cards
---    simple = just the essentials, big and clear
+--  Adds one company setting: which home screen your employees start with (Admin settings → Employee home screen):
+--    shift = Night (the default), aurora = Aurora, sunrise = Sunrise, carbon = Carbon, timeline = Timeline,
+--    simple = Simple.
 --  Each person can still choose their own in their Settings (saved on their phone).
 --  Nothing else changes: IncAtor instant (incator_push, incator_check), incator_worksites, the IncAtor photos and
 --  everything from earlier steps stay as they are.
@@ -15,12 +15,12 @@
 begin;
 
 alter table public.company_settings add column if not exists employee_home_style text not null default 'shift';
-do $$
-begin
-  if not exists (select 1 from pg_constraint where conname = 'company_settings_home_style_ck') then
-    alter table public.company_settings add constraint company_settings_home_style_ck check (employee_home_style in ('shift', 'bold', 'simple'));
-  end if;
-end $$;
+-- the home screens there are (the old clock screen "bold" was removed: a company that chose it gets Night)
+alter table public.company_settings drop constraint if exists company_settings_home_style_ck;
+update public.company_settings set employee_home_style = 'shift'
+ where employee_home_style not in ('shift', 'aurora', 'sunrise', 'carbon', 'timeline', 'simple');
+alter table public.company_settings add constraint company_settings_home_style_ck
+  check (employee_home_style in ('shift', 'aurora', 'sunrise', 'carbon', 'timeline', 'simple'));
 
 -- the settings an administrator may change: the same as before, plus employee_home_style
 CREATE OR REPLACE FUNCTION public.admin_update_settings(p jsonb)

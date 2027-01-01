@@ -25,7 +25,7 @@ const SNAP_START_LEN = history.length;   // where this visit started in the brow
 const SNAP_EMBED = SNAP_ONLY && (() => { try { return window.parent !== window && !!window.parent.IncSnapora; } catch { return false; } })();
 let snapTone = new URLSearchParams(location.search).get('tone') === 'light' ? 'light' : 'dark';
 if (SNAP_EMBED) document.documentElement.classList.add('snap-embed');
-const APP_VERSION = 'Update 76';   // shown at the bottom of Settings and Admin settings
+const APP_VERSION = 'Update 77';   // shown at the bottom of Settings and Admin settings
 // Shiftora is uploaded as index.html + app.js + styles.css + setup/: they must all come from the same update.
 // (GitHub can serve an older copy for up to 10 minutes right after an upload.)
 const HTML_BUILD = document.documentElement.dataset.build || '';
@@ -2141,25 +2141,31 @@ function myDayBoard(o) {
     h('div', { class: 'md-week-box' }, h('div', { class: 'md-week-head' }, h('span', {}, 'This week'), weekTotal), weekEl));
 }
 
-// ---------------------------------------------------------------- Update 76: three home screens
-// shift = the big clock screen (default), bold = the clock with bold cards, simple = just the essentials.
+// ---------------------------------------------------------------- Update 76/77: the home screens
+// shift = the big clock screen (default), simple = just the essentials. (The old clock screen, "Bold", was removed
+// in Update 77: a phone or company that had it gets the company's choice / the Shift screen.)
 // The administrator picks the one employees get (Admin settings → Employee home screen); anyone can pick their own
 // in Settings (saved on their phone).
 const HOME_STYLES = [
-  ['shift', 'Shift screen', 'A big glowing Clock in button, a ring that fills as the shift goes, the job site in big letters'],
-  ['bold', 'Bold', 'The clock design you choose, with bright, colourful cards that move'],
+  ['shift', 'Night', 'A night sky that takes the colour of your shift, a big glowing Clock in button and a ring that fills as the shift goes'],
+  ['aurora', 'Aurora', 'Bright frosted glass with colourful northern lights, the same big ring and button'],
+  ['sunrise', 'Sunrise', 'A warm morning sky, soft colours and a clean white ring'],
+  ['carbon', 'Carbon', 'Deep black with neon edges: sharp, high contrast, easy to read in the sun'],
+  ['timeline', 'Timeline', 'Your shift as one big bar that fills toward a full day, with huge numbers'],
   ['simple', 'Simple', 'Just the essentials: the time, one big button, today’s hours'],
 ];
+const STAGE_LOOKS = ['shift', 'aurora', 'sunrise', 'carbon', 'timeline'];
 function homeStyle() {
   let mine = null;
-  try { mine = localStorage.getItem('tc.homeStyle'); } catch { /* private mode */ }
-  if (HOME_STYLES.some(([v]) => v === mine)) return mine;
+  try { mine = localStorage.getItem('tc.homeStyle'); if (mine && !HOME_STYLES.some(([v]) => v === mine)) { localStorage.removeItem('tc.homeStyle'); mine = null; } } catch { /* private mode */ }
+  if (mine) return mine;
   const co = S.settings?.employee_home_style;
   return HOME_STYLES.some(([v]) => v === co) ? co : 'shift';
 }
 // The next step is the big button: Clock in → Start lunch → End lunch → Clock out (same as the classic clock)
-function shiftActions(a, state) {
-  const b = (cls, label, ic, fn) => h('button', { class: `sa-btn ${cls}`, type: 'button', onclick: fn }, ic ? icon(ic, 20) : null, h('span', {}, label));
+const previewTap = () => toast('This is a preview. Tap “Use this screen” to choose it.');
+function shiftActions(a, state, preview = false) {
+  const b = (cls, label, ic, fn) => h('button', { class: `sa-btn ${cls}`, type: 'button', onclick: preview ? previewTap : fn }, ic ? icon(ic, 20) : null, h('span', {}, label));
   if (state === 'off') return [b('main in', 'Clock in', 'clock', startClockIn)];
   if (state === 'pending') return [b('main out', 'Finish clock-out', 'check', startClockOut), b('alt', 'Keep working', 'forward', cancelClockOut)];
   if (state === 'lunch') return [b('main lunch', 'End lunch', 'lunch', endLunch), b('alt', 'Clock out', null, startClockOut)];
@@ -2183,9 +2189,9 @@ let stageSeq = 0;
 // The Shift screen: one stage that changes with the shift. Not clocked in: the time and a big glowing Clock in
 // button. Working: the job site in big letters and a ring that fills toward a full day. Lunch: an amber ring that
 // fills toward the lunch time. figs: [label, valueNode, subNode] shown along the bottom.
-function shiftStage(figs = []) {
-  const a = S.dash?.active_shift, state = shiftState(a);
-  if (S.settings?.location_mode !== 'manual_only' || S.settings?.require_clock_out_location !== false) warmLocation();
+function shiftStage(figs = [], look = 'shift', opts = {}) {
+  const a = opts.a !== undefined ? opts.a : S.dash?.active_shift, state = shiftState(a);
+  if (!opts.preview && (S.settings?.location_mode !== 'manual_only' || S.settings?.require_clock_out_location !== false)) warmLocation();
   const day = (Number(S.settings?.daily_ot_after_hours) || 8) * 3600000;
   const R = 118, C = 2 * Math.PI * R, R2 = 132, C2 = 2 * Math.PI * R2;
   const gid = `ssg${++stageSeq}`;
@@ -2209,7 +2215,7 @@ function shiftStage(figs = []) {
   const subEl = h('div', { class: 'ss-sub' });
   let core;
   if (state === 'off') {
-    core = h('button', { class: 'ss-go', type: 'button', onclick: startClockIn, 'aria-label': 'Clock in' },
+    core = h('button', { class: 'ss-go', type: 'button', onclick: opts.preview ? previewTap : startClockIn, 'aria-label': 'Clock in' },
       h('span', { class: 'ss-go-halo', 'aria-hidden': 'true' }), h('span', { class: 'ss-go-halo two', 'aria-hidden': 'true' }),
       h('span', { class: 'ss-go-face' }, icon('clock', 34), h('span', { class: 'ss-go-text' }, 'Clock in'), h('span', { class: 'ss-go-sub' }, 'Tap to start')));
   } else {
@@ -2220,7 +2226,16 @@ function shiftStage(figs = []) {
   const statusText = { off: 'Not clocked in', on: 'On the clock', lunch: 'On lunch', pending: 'Clocking out' }[state];
   const site = a?.worksite_label || '';
   const [siteMain, ...siteRest] = site.split(',');
-  const stage = h('section', { class: `shift-stage state-${state}`, 'aria-label': statusText },
+  // Timeline: the shift as one big bar toward a full day (hour marks 0–8 h), instead of the ring
+  const bar = h('span', { class: 'tl-fill' }), barOver = h('span', { class: 'tl-over' }), barHead = h('span', { class: 'tl-head' });
+  const dayH = Math.round(day / 3600000);
+  const tl = look !== 'timeline' ? null : h('div', { class: 'tl-wrap' },
+    state === 'off' ? h('div', { class: 'tl-now' }, h('span', { class: 'tl-now-hm' }, timeEl.cloneNode()), ' ') : h('div', { class: 'ss-core tl-core', role: 'timer', 'aria-live': 'off' },
+      h('div', { class: 'ss-core-label' }, state === 'lunch' ? 'On lunch' : state === 'pending' ? 'Stopped' : 'Worked today'), h('div', { class: 'ss-big' }, bigA, bigB), subEl),
+    h('div', { class: 'tl-bar', 'aria-hidden': 'true' }, h('span', { class: 'tl-track' }, bar, barOver, barHead),
+      h('div', { class: 'tl-marks' }, Array.from({ length: dayH + 1 }, (_, i) => h('span', { 'data-left': `${(i / dayH * 100).toFixed(3)}%` }, i % 2 === 0 || dayH <= 8 ? `${i}h` : '')))),
+    state === 'off' ? core : null);
+  const stage = h('section', { class: `shift-stage state-${state} look-${look}`, 'aria-label': statusText },
     h('div', { class: 'ss-sky', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')), shingles('ss-shingles'),
     h('div', { class: 'ss-top' },
       h('div', { class: 'ss-when' }, h('div', { class: 'ss-time' }, timeEl, ampmEl), h('div', { class: 'ss-date' }, longDate(S.dash.today))),
@@ -2228,8 +2243,8 @@ function shiftStage(figs = []) {
     state === 'off'
       ? h('div', { class: 'ss-title' }, h('h1', {}, 'Ready when you are'), h('p', {}, 'Tap Clock in when you get to the job site'))
       : h('div', { class: 'ss-title' }, h('h1', {}, siteMain), h('p', {}, siteRest.join(',').trim() || (a?.clock_in_method === 'manual' ? METHOD_LABEL.manual : '\u00a0'))),
-    h('div', { class: 'ss-ring' }, svg, core),
-    state === 'off' ? null : h('div', { class: 'ss-actions' }, shiftActions(a, state)),
+    tl || h('div', { class: 'ss-ring' }, svg, core),
+    state === 'off' ? null : h('div', { class: 'ss-actions' }, shiftActions(a, state, opts.preview)),
     figs.length ? h('div', { class: 'ss-figs' }, figs.map(([l, v, sub]) => h('div', { class: 'ss-fig' }, h('div', { class: 'ss-fig-label' }, l), h('div', { class: 'ss-fig-num' }, v), sub ? h('div', { class: 'ss-fig-sub' }, sub) : null))) : null);
   let lastSe = -1;
   const paint = () => {
@@ -2249,22 +2264,29 @@ function shiftStage(figs = []) {
       [bigA.textContent, bigB.textContent] = splitElapsed(on);
       frac = Math.min(1, on / lim);
       subEl.textContent = `since ${fmtTime(a.lunch_started_at)} · ${Math.round(lim / 60000)} min lunch`;
-      watchLunch(a, now);
+      if (!opts.preview) watchLunch(a, now);
     } else {
       frac = (t.se + 1) / 60;    // not clocked in: the ring sweeps with the seconds
+    }
+    if (tl) {
+      bar.style.width = `${(frac * 100).toFixed(2)}%`; barOver.style.width = `${(extra * 100).toFixed(2)}%`; barHead.style.left = `${(frac * 100).toFixed(2)}%`;
+      barHead.hidden = frac <= 0.005 || state === 'off';
+      const off = tl.querySelector('.tl-now-hm'); if (off) off.textContent = `${t.hm}${t.ampm ? ` ${t.ampm}` : ''}`;
     }
     arc.setAttribute('stroke-dashoffset', (C * (1 - frac)).toFixed(2));
     over.setAttribute('stroke-dashoffset', (C2 * (1 - extra)).toFixed(2));
     headG.setAttribute('transform', `rotate(${(frac * 360).toFixed(2)} 150 150)`);
     headG.classList.toggle('hide', frac <= 0.005);
   };
-  paint(); every(1000, paint);
+  paint();
+  if (opts.preview) { const t = setInterval(() => { if (!stage.isConnected && stage.dataset.shown) clearInterval(t); else { if (stage.isConnected) stage.dataset.shown = '1'; paint(); } }, 1000); }
+  else every(1000, paint);
   return stage;
 }
 // Simple: the time, one big button, and today in a line
-function simpleClock(figs = []) {
-  const a = S.dash?.active_shift, state = shiftState(a);
-  if (S.settings?.location_mode !== 'manual_only' || S.settings?.require_clock_out_location !== false) warmLocation();
+function simpleClock(figs = [], opts = {}) {
+  const a = opts.a !== undefined ? opts.a : S.dash?.active_shift, state = shiftState(a);
+  if (!opts.preview && (S.settings?.location_mode !== 'manual_only' || S.settings?.require_clock_out_location !== false)) warmLocation();
   const timeEl = h('span', { class: 'sc-hm' }), ampmEl = h('span', { class: 'sc-ampm' });
   const worked = h('span', { class: 'sc-worked-num' });
   const statusText = { off: 'Not clocked in', on: 'On the clock', lunch: 'On lunch', pending: 'Clocking out' }[state];
@@ -2273,22 +2295,43 @@ function simpleClock(figs = []) {
     h('div', { class: 'sc-time' }, timeEl, ampmEl),
     a ? h('div', { class: 'sc-site' }, icon('pin', 18), h('span', {}, a.worksite_label)) : null,
     a ? h('div', { class: 'sc-worked' }, worked, h('span', { class: 'sc-worked-label' }, state === 'lunch' ? 'on lunch' : 'worked')) : null,
-    h('div', { class: 'sc-actions' }, shiftActions(a, state)),
+    h('div', { class: 'sc-actions' }, shiftActions(a, state, opts.preview)),
     figs.length ? h('div', { class: 'sc-figs' }, figs.map(([l, v]) => h('span', { class: 'sc-fig' }, h('span', { class: 'sc-fig-label' }, l), h('strong', {}, v)))) : null);
   const paint = () => {
     const now = nowServer(), t = nowParts();
     timeEl.textContent = t.hm; ampmEl.textContent = t.ampm;
     if (a) worked.textContent = elapsedText(state === 'lunch' ? now - new Date(a.lunch_started_at) : workedMs(a, now));
-    if (state === 'lunch') watchLunch(a, now);
+    if (state === 'lunch' && !opts.preview) watchLunch(a, now);
   };
-  paint(); every(1000, paint);
+  paint();
+  if (opts.preview) { const t = setInterval(() => { if (!el.isConnected && el.dataset.shown) clearInterval(t); else { if (el.isConnected) el.dataset.shown = '1'; paint(); } }, 1000); }
+  else every(1000, paint);
   return el;
 }
 // the hero of the home and Clock in / out pages, in the chosen style
-function homeHero(style, figs) {
-  if (style === 'shift') return shiftStage(figs);
-  if (style === 'simple') return simpleClock(figs);
-  return clockHero();
+function homeHero(style, figs, opts = {}) {
+  return style === 'simple' ? simpleClock(figs, opts) : shiftStage(figs, style, opts);
+}
+// A look at a home screen before choosing it: not clocked in, working or on lunch, with a pretend shift
+function previewHomeStyle(v, onUse) {
+  const name = HOME_STYLES.find(([x]) => x === v)?.[1] || v;
+  const sheet = openSheet({ title: `Preview: ${name}` });
+  const ago = (min) => new Date(nowServer() - min * 60000).toISOString();
+  const demo = { off: null,
+    on: { shift_id: 'preview', clock_in_at: ago(312), worksite_label: '4000 Shoreline Dr, Lake Country', break_minutes_closed: 30, break_count: 1, clock_in_method: 'device' },
+    lunch: { shift_id: 'preview', clock_in_at: ago(250), lunch_started_at: ago(12), worksite_label: '3355 Lakeshore Road, Kelowna', break_count: 0, clock_in_method: 'device' } };
+  const figs = v === 'simple' ? [['Today', '5h 12m'], ['This week', '29h 40m']] : [['Today', '5h 12m', '$161.20'], ['This week', '29h 40m', null], ['Pay period', '70h 05m', '$2,170.40 est.']];
+  const box = h('div', { class: 'hs-preview' });
+  const seg = h('div', { class: 'seg hs-preview-seg', role: 'tablist', 'aria-label': 'Show the screen' });
+  const show = (st) => {
+    seg.querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.st === st)));
+    put(box, homeHero(v, figs, { a: demo[st], preview: true }));
+  };
+  [['off', 'Not clocked in'], ['on', 'Working'], ['lunch', 'On lunch']].forEach(([st, l]) => seg.append(h('button', { type: 'button', role: 'tab', 'data-st': st, onclick: () => show(st) }, l)));
+  put(sheet.body, h('div', { class: 'stack hs-preview-wrap' }, seg, box,
+    h('p', { class: 'muted small' }, 'A pretend shift, so you can see how it looks. The buttons do nothing here.'),
+    onUse ? h('button', { class: 'btn btn-primary btn-block', type: 'button', onclick: () => { onUse(v); sheet.close(); } }, icon('check', 18), `Use ${name}`) : null));
+  show('off');
 }
 
 // ---------------------------------------------------------------- home
@@ -2336,13 +2379,16 @@ PAGES.home = async () => {
   return [
     homeHero(style, figs),
     h('div', { class: 'home-col' },
-    style === 'simple' ? null : myDayBoard({ ...day, a, rate, todayHours, todayMoney, perHours, perMoney, pp, compact: style === 'shift', week: style === 'shift', bold: style === 'bold' }),
     homeMsgs,
-    snaporaTile(),
-    ls ? h('button', { class: 'row-item home-last', type: 'button', onclick: () => submittedListSheet() },
-      h('div', { class: 'row-main' }, h('div', { class: 'row-title' }, 'Last submitted hours'),
-        h('div', { class: 'row-sub' }, `${fmtYMD(localYMD(ls.submitted_at))} · ${minutesText(ls.net_minutes || 0)}`)),
-      h('div', { class: 'row-side' }, ls.status === 'paid' ? chip('paid', 'Paid') : chip('submitted', 'Waiting for payment'))) : null,
+    h('div', { class: `home-duo${style === 'simple' ? ' solo' : ''}` },
+      style === 'simple' ? null : myDayBoard({ ...day, a, rate, todayHours, todayMoney, perHours, perMoney, pp, compact: true, week: true }),
+      h('div', { class: 'home-right' },
+        snaporaTile(),
+        ls ? h('button', { class: 'row-item home-last', type: 'button', onclick: () => submittedListSheet() },
+          h('span', { class: 'home-last-ic', 'aria-hidden': 'true' }, icon('summary', 20)),
+          h('div', { class: 'row-main' }, h('div', { class: 'row-title' }, 'Last submitted hours'),
+            h('div', { class: 'row-sub' }, `${fmtYMD(localYMD(ls.submitted_at))} · ${minutesText(ls.net_minutes || 0)}`)),
+          h('div', { class: 'row-side' }, ls.status === 'paid' ? chip('paid', 'Paid') : chip('submitted', 'Waiting for payment'))) : null)),
     d.reports.returned ? h('div', { class: 'notice warn' }, 'Some of your hours were returned for review. They’ll be included the next time you submit your hours. ',
       h('a', { href: '#/hours' }, 'Go to My hours')) : null,
     autoSubmitNote(),
@@ -2452,7 +2498,7 @@ PAGES.clock = async () => {
   return [
     pageHead('Clock in / out', `Times are recorded by the server in ${tz().replace(/_/g, ' ')}.`),
     homeHero(style, []),
-    myDayBoard({ ...day, a, compact: true, bold: style === 'bold' }),
+    myDayBoard({ ...day, a, compact: true }),
     card({}, cardHead('Today', fmtYMD(S.dash.today)),
       today.length ? h('div', { class: 'list' }, today.map(shiftRow)) : empty('No shifts today yet.')),
     a ? h('p', { class: 'muted small' }, 'Worked somewhere else today? Clock out here first, then clock in at the new site — each site keeps its own hours.') : null,
@@ -3819,9 +3865,9 @@ PAGES.earnings = async () => {
 // Three tiles, each with a small drawing of the screen. personal: this phone's choice (with "Company choice");
 // otherwise the company default (Admin settings)
 function homeStylePicker({ personal = false, cs = null, save = null } = {}) {
-  const mini = (v) => h('div', { class: `hs-mini hs-${v}`, 'aria-hidden': 'true' },
-    v === 'shift' ? [h('i', { class: 'm-title' }), h('i', { class: 'm-ring' }, h('b')), h('i', { class: 'm-row' }, h('b'), h('b'), h('b'))]
-      : v === 'bold' ? [h('i', { class: 'm-dial' }), h('i', { class: 'm-card' }, h('b'), h('b'))]
+  const mini = (v) => h('div', { class: `hs-mini ${v === 'simple' ? 'hs-simple' : 'hs-shift'}`, 'aria-hidden': 'true' },
+    STAGE_LOOKS.includes(v) && v !== 'timeline' ? [h('i', { class: 'm-title' }), h('i', { class: 'm-ring' }, h('b')), h('i', { class: 'm-row' }, h('b'), h('b'), h('b'))]
+      : v === 'timeline' ? [h('i', { class: 'm-title' }), h('i', { class: 'm-num' }), h('i', { class: 'm-bar' }, h('b')), h('i', { class: 'm-row' }, h('b'), h('b'), h('b'))]
         : [h('i', { class: 'm-time' }), h('i', { class: 'm-btn' }), h('i', { class: 'm-line' })]);
   const company = () => (HOME_STYLES.some(([v]) => v === S.settings?.employee_home_style) ? S.settings.employee_home_style : 'shift');
   let cur = personal ? (() => { try { return localStorage.getItem('tc.homeStyle') || ''; } catch { return ''; } })() : (cs?.employee_home_style || 'shift');
@@ -3829,8 +3875,10 @@ function homeStylePicker({ personal = false, cs = null, save = null } = {}) {
   const draw = () => put(grid,
     personal ? h('button', { type: 'button', class: `hs-tile hs-company${!cur ? ' sel' : ''}`, role: 'radio', 'aria-checked': String(!cur), onclick: () => pick('') },
       h('div', { class: 'hs-tile-text' }, h('strong', {}, 'Company choice'), h('span', {}, `Whatever your company picks (now: ${HOME_STYLES.find(([v]) => v === company())[1]})`))) : null,
-    HOME_STYLES.map(([v, l, d]) => h('button', { type: 'button', class: `hs-tile${cur === v ? ' sel' : ''}`, role: 'radio', 'aria-checked': String(cur === v), 'data-style': v, onclick: () => pick(v) },
-      mini(v), h('div', { class: 'hs-tile-text' }, h('strong', {}, l), h('span', {}, d)), cur === v ? h('span', { class: 'hs-check' }, icon('check', 16)) : null)));
+    HOME_STYLES.map(([v, l, d]) => h('div', { class: 'hs-item' },
+      h('button', { type: 'button', class: `hs-tile hs-t-${v}${cur === v ? ' sel' : ''}`, role: 'radio', 'aria-checked': String(cur === v), 'data-style': v, onclick: () => pick(v) },
+        h('div', { class: `hs-mini-wrap hs-look-${v}` }, mini(v)), h('div', { class: 'hs-tile-text' }, h('strong', {}, l), h('span', {}, d)), cur === v ? h('span', { class: 'hs-check' }, icon('check', 16)) : null),
+      h('button', { type: 'button', class: 'btn btn-sm hs-preview-btn', onclick: () => previewHomeStyle(v, pick), 'aria-label': `Preview ${l}` }, icon('image', 16), 'Preview'))));
   const pick = (v) => {
     cur = v;
     if (personal) { try { if (v) localStorage.setItem('tc.homeStyle', v); else localStorage.removeItem('tc.homeStyle'); } catch { /* ignore */ } toast(`${v ? HOME_STYLES.find(([x]) => x === v)[1] : 'Company choice'}: see it on your Dashboard`); }
@@ -3951,7 +3999,6 @@ PAGES.settings = async () => {
       subSec('Switching backgrounds', 'Pick a few backgrounds and Shiftora switches between them, with a soft dissolve', bgRotateControls()),
       subSec('3D effects', 'Depth, tilting cards, True depth and movement. Saved on this device.', h('div', { class: 'fx-card' }, fxControls()))),
     card({ class: 'home-style-card' }, cardHead('Home screen', 'How your Dashboard looks. Saved on this phone.'), homeStylePicker({ personal: true })),
-    card({ class: 'design-card' }, cardHead('Clock design', 'For the Bold home screen: choose how its clock looks. “Match the background” gives every background its own clock.'), clockDesignPicker()),
     card({ class: 'nav-card' }, cardHead('Navigation bar', 'Which pages are in the bar at the bottom, how many, and how see-through it is'), navControls('employee')),
     card({ class: 'notif-set-card' }, cardHead('Notification settings', 'Phone alerts for your schedule and notices, and the lock screen card'),
       subSec('Phone alerts', 'Your schedule, notices and answers about time off, even when Shiftora is closed. Saved on this device.', phoneAlertsBox()),
@@ -5610,7 +5657,7 @@ function dayRibbon(rows, breaks, liveOf) {
   const pos = (hr) => `${((Math.min(to, Math.max(from, hr)) - from) / span * 100).toFixed(3)}%`;
   const len = (a, b) => `${(Math.max(0, Math.min(to, b) - Math.max(from, a)) / span * 100).toFixed(3)}%`;
   const ticks = []; for (let hr = Math.ceil(from / 2) * 2; hr <= to; hr += 2) ticks.push(hr);
-  const shown = list.slice(0, 10);
+  const shown = list.slice(0, matchMedia('(max-width: 719px)').matches ? 5 : 10);   // a short board on a phone
   const head = h('div', { class: 'rb-head' }, h('h2', {}, 'Today on site'));
   const legend = h('div', { class: 'rb-legend', 'aria-hidden': 'true' }, h('span', { class: 'lg live' }, 'Working'), h('span', { class: 'lg lunch' }, 'Lunch'), h('span', { class: 'lg done' }, 'Finished'));
   if (!list.length) return h('div', { class: 'ribbon empty-day' }, head,
@@ -5787,22 +5834,46 @@ function activeJobs(sites, onPick) {
       w.live ? h('span', { class: 'aj-n' }, String(w.live)) : null)))
       : h('p', { class: 'muted small' }, 'No active jobs right now. A job site becomes active when someone clocks in there, or when you mark it Active.'));
 }
-// Last 3 weeks of a job site, one bar per day (taller = more hours); the site's last day is on the right
+// The days of a job site, one bar per day from its first work day to its last (today while someone is on the clock
+// there): taller = more hours; days off in between are short grey bars. Tap a bar: that day's date, hours and who.
+// At most the last 45 days are drawn.
 function siteSpark(x) {
-  const end = x.is_active === false ? x.last : todayYMD();
-  const byDay = new Map();
-  for (const r of x.rows) if (!r.is_stat) byDay.set(r.work_date, (byDay.get(r.work_date) || 0) + (r.is_active ? 1 : Number(r.net_minutes) || 0));
-  const days = []; for (let i = 20; i >= 0; i -= 1) days.push(addDays(end, -i));
-  const max = Math.max(480, ...days.map((d) => byDay.get(d) || 0));
-  const liveToday = x.live > 0;
-  const worked = days.filter((d) => byDay.get(d)).length;
-  return h('div', { class: 'sc-spark', role: 'img', 'aria-label': `${worked} of the last 21 days worked${x.is_active === false ? ' before it was completed' : ''}` },
-    days.map((d) => {
-      const m = byDay.get(d) || 0;
-      const isToday = d === todayYMD();
-      return h('span', { class: `sc-day${m ? ' on' : ''}${isToday && liveToday ? ' live' : ''}${weekday(d) === 'Sat' || weekday(d) === 'Sun' ? ' wknd' : ''}`,
-        'data-height': m ? `${Math.max(18, Math.min(100, m / max * 100)).toFixed(1)}%` : null, title: `${shortDay(d)}${m && !(isToday && liveToday) ? `: ${minutesText(m)}` : ''}` });
-    }));
+  const byDay = new Map(), who = new Map();
+  for (const r of x.rows) {
+    if (r.is_stat) continue;
+    const m = r.is_active ? Math.max(1, (nowServer() - new Date(r.clock_in_at)) / 60000) : Number(r.net_minutes) || 0;
+    byDay.set(r.work_date, (byDay.get(r.work_date) || 0) + m);
+    if (!who.has(r.work_date)) who.set(r.work_date, new Map());
+    const nm = (r.display_name || r.full_name || r.employee_name || 'Someone').split(' ')[0];
+    who.get(r.work_date).set(nm, (who.get(r.work_date).get(nm) || 0) + m);
+  }
+  const worked = [...byDay.keys()].sort();
+  const box = h('div', { class: 'sc-spark-box' });
+  if (!worked.length) return box;
+  const last = x.live > 0 && todayYMD() > worked[worked.length - 1] ? todayYMD() : worked[worked.length - 1];
+  let first = worked[0];
+  const days = [];
+  for (let d = first; d <= last; d = addDays(d, 1)) days.push(d);
+  const shown = days.slice(-45);
+  const max = Math.max(480, ...shown.map((d) => byDay.get(d) || 0));
+  const info = h('div', { class: 'sc-day-info', 'aria-live': 'polite' }, `${worked.length} work day${worked.length === 1 ? '' : 's'}${days.length > worked.length ? `, ${days.length - worked.length} off` : ''} · tap a bar for that day`);
+  const bars = h('div', { class: 'sc-spark', role: 'group', 'aria-label': `${worked.length} work days` }, shown.map((d) => {
+    const m = byDay.get(d) || 0;
+    const isToday = d === todayYMD();
+    const label = m ? `${weekday(d)}, ${shortDay(d)}: ${minutesText(m)}` : `${weekday(d)}, ${shortDay(d)}: no work`;
+    return h('button', { type: 'button', class: `sc-day${m ? ' on' : ' off'}${isToday && x.live ? ' live' : ''}`, 'aria-label': label,
+      'data-height': m ? `${Math.max(18, Math.min(100, m / max * 100)).toFixed(1)}%` : null,
+      onclick: (e) => {
+        e.stopPropagation();
+        bars.querySelectorAll('.sc-day.sel').forEach((y) => y.classList.remove('sel'));
+        e.currentTarget.classList.add('sel');
+        const ppl = who.get(d) ? [...who.get(d)].sort((p1, p2) => p2[1] - p1[1]).map(([n, mm]) => `${n} ${minutesText(mm)}`).join(', ') : '';
+        put(info, h('strong', {}, `${weekday(d)}, ${fmtYMD(d)}`), m ? ` · ${minutesText(m)}${isToday && x.live ? ' so far' : ''}` : ' · no work that day', ppl ? h('span', { class: 'sc-day-who' }, ppl) : null);
+      } });
+  }));
+  if (shown.length <= 12) bars.classList.add('few');
+  put(box, bars, info);
+  return box;
 }
 // positions are set here (style attributes in markup would be blocked by the page's security policy)
 function placeAll(root = document) {
@@ -5916,7 +5987,7 @@ PAGES.admin = async () => {
       fig('', 'Worked today', workedEl, 'everyone, so far'),
       fig('', 'Pay today', payEl, 'gross, so far')));
 
-  const quick = h('div', { class: 'dash-quick' },
+  const quick = h('div', { class: 'dash-quick', role: 'group', 'aria-label': 'Quick actions' },
     h('button', { class: 'dq dq-in', type: 'button', onclick: () => adminClockInSheet(d.clocked_in) }, h('span', { class: 'dq-ic' }, icon('clock', 20)), h('span', {}, 'Clock someone in')),
     h('button', { class: 'dq', type: 'button', onclick: () => quickCompose('notice') }, h('span', { class: 'dq-ic' }, icon('bell', 20)), h('span', {}, 'Send a notice')),
     h('button', { class: 'dq', type: 'button', onclick: () => quickCompose('schedule') }, h('span', { class: 'dq-ic' }, icon('calendar', 20)), h('span', {}, 'Schedule a job')),
@@ -6131,15 +6202,16 @@ PAGES['admin/summary'] = async () => {
           h('td', { class: 'nowrap be-pay', 'data-label': st.status === 'paid' ? 'Paid' : 'To pay' }, money(st.status === 'paid' ? paid : due)), h('td', { class: 'nowrap', 'data-label': 'Not submitted yet' }, um ? `${minutesText(um)} (${money(ue)})` : '—'))) : null))) : null);
     put(out, ...(subs.length ? subs.map(summaryCard) : [empty(st.status === 'submitted' ? 'No submitted hours are waiting for payment.' : 'Nothing here yet.')]));
   };
-  [['submitted', 'Waiting for payment'], ['paid', 'Paid'], ['', 'All']].forEach(([v, l]) =>
+  [['submitted', 'To pay'], ['paid', 'Paid'], ['', 'All']].forEach(([v, l]) =>
     seg.append(h('button', { role: 'tab', 'data-v': v, onclick: () => { st.status = v; load(); } }, l)));
   load();
   const detail = h('button', { class: 'btn detail-btn', type: 'button', onclick: async () => {
     const ids = picked.size ? [...picked] : await pickPeopleSheet(emps.filter((e) => e.status === 'active'));
     if (ids?.length) peopleSummarySheet(ids, emps);
-  } }, icon('summary', 18), 'Detailed summary');
+  } }, icon('summary', 18), h('span', { class: 'detail-word' }, 'Detailed summary'));
+  detail.setAttribute('aria-label', 'Detailed summary');
   return [pageHead('Summary', 'Hours your employees submitted. Choose employees to see just their hours and what you owe them.'), summaryTabs('admin/summary'),
-    h('div', { class: 'filters sum-filters' }, seg, picker, detail), totals, byEmp, out];
+    h('div', { class: 'filters one-row sum-filters' }, seg, picker, detail), totals, byEmp, out];
 };
 
 // Button that opens a checklist of employees. `picked` is a Set of employee ids (empty = everyone).
@@ -6148,7 +6220,9 @@ function employeePicker(emps, picked, onChange) {
   const label = () => {
     const names = emps.filter((e) => picked.has(e.employee_id)).map((e) => e.display_name || e.full_name);
     btn.replaceChildren(icon('users', 18), h('span', { class: 'ellipsis' },
-      !names.length ? 'Everyone' : names.length <= 2 ? names.join(', ') : `${names.length} employees selected`), h('span', { class: 'picker-caret' }, '▾'));
+      !names.length ? 'Everyone' : names.length <= 2 ? names.join(', ') : `${names.length} employees selected`), names.length ? h('span', { class: 'picker-n' }, String(names.length)) : null, h('span', { class: 'picker-caret' }, '▾'));
+    btn.dataset.any = names.length ? '1' : '';
+    btn.setAttribute('aria-label', `Employees: ${names.length ? names.join(', ') : 'everyone'}`);
   };
   btn.addEventListener('click', () => {
     const sheet = openSheet({ title: 'Choose employees' });
@@ -6940,7 +7014,7 @@ PAGES['admin/groups'] = async () => {
     const thisYear = Number((S.dash?.today || todayYMD()).slice(0, 4));
     const years = await rpc('admin_data_years').catch(() => [thisYear]);
     const yearSel = h('select', { 'aria-label': 'Year', class: 'year-select' },
-      years.map((y) => h('option', { value: String(y) }, y === thisYear ? `${y} (this year)` : String(y))), h('option', { value: 'all' }, 'All years'));
+      years.map((y) => h('option', { value: String(y) }, String(y))), h('option', { value: 'all' }, 'All years'));
     yearSel.value = AF.jobYear && [...yearSel.options].some((o) => o.value === AF.jobYear) ? AF.jobYear : String(thisYear);
     const st = {};
     const setYear = () => { AF.jobYear = yearSel.value; if (yearSel.value === 'all') { st.from = '2000-01-01'; st.to = '2100-12-31'; } else { st.from = `${yearSel.value}-01-01`; st.to = `${yearSel.value}-12-31`; } };
@@ -6949,7 +7023,7 @@ PAGES['admin/groups'] = async () => {
     const picked = new Set();
     const empSel = employeePicker(emps, picked, () => load());
     const search = h('input', { type: 'search', placeholder: 'Search street or site', 'aria-label': 'Search sites' });
-    const statusSel = h('select', { 'aria-label': 'Active or completed', class: 'job-status' }, [['all', 'Active and completed'], ['active', 'Active only'], ['done', 'Completed only']].map(([v, l]) => h('option', { value: v }, l)));
+    const statusSel = h('select', { 'aria-label': 'Active or completed', class: 'job-status' }, [['all', 'All'], ['active', 'Active'], ['done', 'Completed']].map(([v, l]) => h('option', { value: v }, l)));
     statusSel.value = AF.jobStatus || 'all';
     const sortSel = siteSortSelect('jobSort');
     const totals = h('div');
@@ -6991,7 +7065,7 @@ PAGES['admin/groups'] = async () => {
       draw();
     };
     search.addEventListener('input', draw); statusSel.addEventListener('change', draw); sortSel.addEventListener('change', draw);
-    put(tab, h('div', { class: 'filters' }, yearSel, empSel, statusSel, sortSel, search), totals, out);
+    put(tab, h('div', { class: 'filters one-row' }, yearSel, empSel, statusSel, sortSel, search), totals, out);
     load();
   }
 
@@ -7011,17 +7085,20 @@ PAGES['admin/groups'] = async () => {
 
     // a filter whose list is now empty (e.g. after merging the last look-alike) goes back to All
     { const f = FILTERS.find(([v]) => v === AF.sitesFilter); if (!f || (!['all', 'active', 'off'].includes(f[0]) && !sites.some(f[2]))) AF.sitesFilter = 'all'; }
-    const chips = h('div', { class: 'ms-chips', role: 'radiogroup', 'aria-label': 'Show' });
+    const chips = h('select', { class: 'ms-show', 'aria-label': 'Show' });
     const sortSel = siteSortSelect('sitesSort');
     const tidy = h('div');
     const out = h('div', { class: 'site-grid' });
     const refresh = () => show('sites');
-    const drawChips = () => put(chips, FILTERS.map(([v, l, f]) => {
-      const n = sites.filter(f).length;
-      if (!n && v !== 'all' && v !== 'active' && v !== 'off') return null;
-      return h('button', { type: 'button', role: 'radio', class: `ms-chip ms-${v}`, 'aria-checked': String(AF.sitesFilter === v), onclick: () => { AF.sitesFilter = v; drawChips(); draw(); } },
-        l, h('span', { class: 'ms-n' }, String(n)));
-    }));
+    const drawChips = () => {
+      put(chips, FILTERS.map(([v, l, f]) => {
+        const n = sites.filter(f).length;
+        if (!n && v !== 'all' && v !== 'active' && v !== 'off') return null;
+        return h('option', { value: v }, `${l} (${n})`);
+      }));
+      chips.value = AF.sitesFilter;
+    };
+    chips.addEventListener('change', () => { AF.sitesFilter = chips.value; draw(); });
     const draw = () => {
       const q = normText(search.value.trim());
       const f = (FILTERS.find(([v]) => v === AF.sitesFilter) || FILTERS[0])[2];
@@ -7047,8 +7124,7 @@ PAGES['admin/groups'] = async () => {
     put(tidy, rows2.length ? card({ class: 'worth-look' }, h('div', { class: 'card-head' }, h('h2', {}, 'Worth a look'), h('span', { class: 'count-pill' }, String(rows2.length))), h('div', { class: 'wl-list' }, rows2)) : null);
     search.addEventListener('input', draw); sortSel.addEventListener('change', draw);
     put(tab,
-      h('div', { class: 'ms-tools' }, search, h('button', { class: 'btn btn-primary add-site', onclick: () => editSiteSheet(null, refresh) }, icon('plus'), 'Add site')),
-      h('div', { class: 'ms-bar' }, chips, sortSel),
+      h('div', { class: 'filters one-row ms-row' }, chips, sortSel, search, h('button', { class: 'btn btn-primary add-site', onclick: () => editSiteSheet(null, refresh), 'aria-label': 'Add site' }, icon('plus'), h('span', { class: 'add-word' }, 'Add site'))),
       tidy, out);
     drawChips(); draw();
   }
@@ -7100,13 +7176,14 @@ function manageSiteCard(x, st, refresh, same = null) {
   const open = () => (st ? siteSheet(st) : editSiteSheet(x, refresh));
   const tool = (ic, label, onclick, cls = '') => h('button', { class: `ms-tool${cls ? ` ${cls}` : ''}`, type: 'button', onclick, 'aria-label': `${label}: ${x.label}` }, icon(ic, 18), h('span', {}, label));
   return h('div', { class: `site-card manage sc2${x.is_active ? ' is-on' : ' is-off'}${st?.live ? ' has-live' : ''}` },
-    h('button', { class: 'site-open', type: 'button', onclick: open },
+    h('button', { class: 'site-open sc-top-part', type: 'button', onclick: open },
       h('div', { class: 'sc-head' },
         h('div', { class: 'site-main' },
           h('div', { class: 'site-name' }, x.label),
           siteSubline(x) ? h('div', { class: 'sc-when site-addr' }, siteSubline(x)) : null),
-        h('span', { class: `ms-state${x.is_active ? ' on' : ''}` }, x.is_active ? 'Active' : x.completed_auto ? 'Completed · auto' : 'Completed')),
-      st ? siteSpark(st) : h('div', { class: 'ms-nohours' }, icon('clock', 14), 'No hours here yet'),
+        h('span', { class: `ms-state${x.is_active ? ' on' : ''}` }, x.is_active ? 'Active' : x.completed_auto ? 'Completed · auto' : 'Completed'))),
+    st ? siteSpark(st) : h('div', { class: 'ms-nohours' }, icon('clock', 14), 'No hours here yet'),
+    h('button', { class: 'site-open sc-low-part', type: 'button', onclick: open, 'aria-label': `Open ${x.label}` },
       h('div', { class: 'ms-facts' },
         st ? h('span', { class: 'ms-fact strong' }, minutesText(st.net)) : null,
         st ? h('span', { class: 'ms-fact' }, money(st.est)) : null,
@@ -7366,7 +7443,7 @@ function groupBySite(rows) {
 
 const daysText = (n) => `${n} day${n === 1 ? '' : 's'}`;
 // how the site lists are sorted (Job sites and Manage sites): newest site first unless chosen otherwise
-const SITE_SORTS = [['new', 'Newest first'], ['old', 'Oldest first'], ['recent', 'Last worked'], ['hours', 'Most hours'], ['name', 'Name A–Z']];
+const SITE_SORTS = [['new', 'Newest'], ['old', 'Oldest'], ['recent', 'Last worked'], ['hours', 'Most hours'], ['name', 'A–Z']];
 function siteSortSelect(key) {
   const sel = h('select', { 'aria-label': 'Sort', class: 'site-sort' }, SITE_SORTS.map(([v, l]) => h('option', { value: v }, l)));
   sel.value = AF[key] || 'new';
@@ -7393,14 +7470,15 @@ function siteCard(x, refresh) {
   const known = x.is_active !== undefined;
   const state = !known ? '' : x.is_active ? ' is-on' : ' is-off';
   return h('div', { class: `site-card job-card sc2${state}${x.live ? ' has-live' : ''}` },
-    h('button', { class: 'site-open', type: 'button', onclick: () => siteSheet(x) },
+    h('button', { class: 'site-open sc-top-part', type: 'button', onclick: () => siteSheet(x) },
       h('div', { class: 'sc-head' },
         h('div', { class: 'site-main' },
           h('div', { class: 'site-name' }, x.label),
           h('div', { class: 'sc-when' }, `${daysText(x.days.size)} · ${dateSpan(x.first, x.last)}`),
           createdText(x) ? h('div', { class: 'muted small site-created' }, icon('calendar', 12), createdText(x)) : null),
-        h('div', { class: 'site-hours' }, h('div', { class: 'site-hours-num' }, minutesText(x.net)), h('div', { class: 'sc-cost' }, money(x.est)))),
-      siteSpark(x),
+        h('div', { class: 'site-hours' }, h('div', { class: 'site-hours-num' }, minutesText(x.net)), h('div', { class: 'sc-cost' }, money(x.est))))),
+    siteSpark(x),
+    h('button', { class: 'site-open sc-low-part', type: 'button', onclick: () => siteSheet(x), 'aria-label': `Open ${x.label}` },
       h('div', { class: 'site-people' },
         h('div', { class: 'avatars' }, people.slice(0, 5).map((p) => h('span', { class: `avatar sm${p.live ? ' live' : ''}`, title: p.name }, initials(p.name))),
           people.length > 5 ? h('span', { class: 'avatar sm more' }, `+${people.length - 5}`) : null),
@@ -8033,9 +8111,8 @@ PAGES['admin/settings'] = async () => {
     pageHead('Admin settings', 'Employees can’t see or change these. Tap a section to open it.'),
     accordion('admin-settings',
     lookSection(),
-    'employee_home_style' in cs ? section('Employee home screen', 'The home screen your employees see. Each person can still pick their own in their Settings.', homeStylePicker({ cs, save: (v) => { F.employee_home_style.el.value = v; F.employee_home_style.el.dispatchEvent(new Event('change')); } }), h('div', { hidden: true }, field('employee_home_style', 'Employee home screen', 'select', { options: HOME_STYLES.map(([v, l]) => [v, l]) })))
-      : section('Employee home screen', 'Shift screen, Bold or Simple for your employees', h('div', { class: 'notice info' }, 'Run database step AZ first (Data & backups → Setup and server code).')),
-    section('Clock design', 'For the Bold home screen: how your clock looks on your My clock page. “Match the background” gives every background its own clock.', clockDesignPicker()),
+    'employee_home_style' in cs ? section('Employee home screen', 'The home screen your employees (and you, on My clock) start with. Each person can still pick their own in their Settings.', homeStylePicker({ cs, save: (v) => { F.employee_home_style.el.value = v; F.employee_home_style.el.dispatchEvent(new Event('change')); } }), h('div', { hidden: true }, field('employee_home_style', 'Employee home screen', 'select', { options: HOME_STYLES.map(([v, l]) => [v, l]) })))
+      : section('Employee home screen', 'Shift screen or Simple for your employees', h('div', { class: 'notice info' }, 'Run database step AZ first (Data & backups → Setup and server code).')),
     section('Navigation bar', 'The pages in the bottom bar on your phone (admin pages), how many, and how see-through it is', navControls('admin')),
     notificationSection(),
     smartSection(),
@@ -13903,7 +13980,7 @@ const CODE = [
   ['sql-update49', 'Database step AW — IncAtor can see which job sites are Completed (read-only)', 'Run once, after step AV.'],
   ['sql-update50', 'Database step AX — photos from IncAtor’s Job Photos go into Snapora', 'Run once, after step AW.'],
   ['sql-update51', 'Database step AY — merges catch new clock-ins, Completed when the crew moves on, “Fixed”', 'Run once, after step AX.'],
-  ['sql-update52', 'Database step AZ — the employees’ home screen (Shift, Bold or Simple)', 'Run once, after step AY.'],
+  ['sql-update52', 'Database step AZ — the employees’ home screen (Night, Aurora, Sunrise, Carbon, Timeline or Simple)', 'Run once, after step AY. Ran the first version already? Run this one too.'],
   ['sql-admin', 'Make yourself the first administrator', 'Edit the two values, then run once.'],
   ['fn-drive-backup', 'Backup function (drive-backup)', 'Paste into a new Supabase Edge Function named drive-backup.'],
   ['fn-push-alerts', 'Phone alerts function (push-alerts)', 'Paste into a new Supabase Edge Function named push-alerts. Turn “Verify JWT” off.'],
