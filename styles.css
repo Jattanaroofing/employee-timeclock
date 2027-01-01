@@ -3223,3 +3223,29 @@ button.sb-row:hover { background: color-mix(in srgb, var(--ink) 5%, transparent)
 .id-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 8px; align-items: center; font-variant-numeric: tabular-nums; }
 .id-row strong { font-family: var(--font-cond); font-size: 18px; }
 .adv-h .ellipsis { white-space: normal; overflow: visible; text-overflow: clip; }
+
+/* Not clocked in: where you are right now (the clock-in card) */
+.here-chip { display: inline-flex; align-items: center; gap: 8px; justify-self: start; max-width: 100%; margin-top: 8px; padding: 7px 12px 7px 9px;
+  border-radius: 999px; font-size: 14px; line-height: 1.25; color: #F4F8FB; background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.18);
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+.here-chip:empty { display: none; }
+.here-ic { display: inline-flex; flex: none; color: #FFB27A; }
+.here-ic.spin-dot { color: rgba(244,248,251,.8); width: 14px; height: 14px; }
+.here-txt { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; min-width: 0; }
+.here-lbl { opacity: .72; }
+.here-txt strong { font-weight: 700; overflow-wrap: anywhere; }
+.here-acc { font-size: 12px; opacity: .6; font-variant-numeric: tabular-nums; }
+.here-chip.found .here-ic { animation: here-pulse 2.4s ease-out infinite; border-radius: 50%; }
+@keyframes here-pulse { 0% { box-shadow: 0 0 0 0 rgba(255,178,122,.55); } 70% { box-shadow: 0 0 0 8px rgba(255,178,122,0); } 100% { box-shadow: 0 0 0 0 rgba(255,178,122,0); } }
+.here-btn { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.here-chip.ask { padding-left: 12px; }
+.here-chip.off .here-ic { color: #FFD27A; }
+/* light screens: Sunrise, and the Simple card */
+.look-sunrise .here-chip { color: #2A1A12; background: rgba(255,255,255,.55); border-color: rgba(255,255,255,.85); }
+.look-sunrise .here-ic, .simple-clock .here-ic { color: #B4501E; }
+.simple-clock .here-chip { justify-self: center; margin-top: 0; color: var(--ink); background: var(--surface-2); border-color: var(--line); -webkit-backdrop-filter: none; backdrop-filter: none; }
+.simple-clock .here-ic.spin-dot, .look-sunrise .here-ic.spin-dot { color: var(--steel); }
+:root[data-theme="dark"] .simple-clock .here-chip, :root[data-skin-mode="dark"] .simple-clock .here-chip { color: #F4F8FB; }
+@media (prefers-reduced-motion: reduce) { .here-chip.found .here-ic { animation: none; } }
+:root.reduce-motion .here-chip.found .here-ic { animation: none; }
+.shift-stage .here-chip { justify-self: center; text-align: left; }

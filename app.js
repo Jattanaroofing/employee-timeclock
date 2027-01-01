@@ -25,7 +25,7 @@ const SNAP_START_LEN = history.length;   // where this visit started in the brow
 const SNAP_EMBED = SNAP_ONLY && (() => { try { return window.parent !== window && !!window.parent.IncSnapora; } catch { return false; } })();
 let snapTone = new URLSearchParams(location.search).get('tone') === 'light' ? 'light' : 'dark';
 if (SNAP_EMBED) document.documentElement.classList.add('snap-embed');
-const APP_VERSION = 'Update 78';   // shown at the bottom of Settings and Admin settings
+const APP_VERSION = 'Update 79';   // shown at the bottom of Settings and Admin settings
 // Shiftora is uploaded as index.html + app.js + styles.css + setup/: they must all come from the same update.
 // (GitHub can serve an older copy for up to 10 minutes right after an upload.)
 const HTML_BUILD = document.documentElement.dataset.build || '';
@@ -2282,7 +2282,7 @@ function shiftStage(figs = [], look = 'shift', opts = {}) {
       h('div', { class: 'ss-when' }, h('div', { class: 'ss-time' }, timeEl, ampmEl), h('div', { class: 'ss-date' }, longDate(S.dash.today))),
       h('span', { class: `ss-pill ${state}` }, h('span', { class: 'ss-pill-dot', 'aria-hidden': 'true' }), statusText)),
     state === 'off'
-      ? h('div', { class: 'ss-title' }, h('h1', {}, 'Ready when you are'), h('p', {}, 'Tap Clock in when you get to the job site'))
+      ? h('div', { class: 'ss-title' }, h('h1', {}, 'Ready when you are'), h('p', {}, 'Tap Clock in when you get to the job site'), hereChip(opts))
       : h('div', { class: 'ss-title' }, h('h1', {}, siteMain), h('p', {}, siteRest.join(',').trim() || (a?.clock_in_method === 'manual' ? METHOD_LABEL.manual : '\u00a0'))),
     tl || h('div', { class: 'ss-ring' }, svg, core),
     state === 'off' ? null : h('div', { class: 'ss-actions' }, shiftActions(a, state, opts.preview)),
@@ -2334,7 +2334,7 @@ function simpleClock(figs = [], opts = {}) {
   const el = h('section', { class: `simple-clock state-${state}`, 'aria-label': statusText },
     h('div', { class: 'sc-top' }, h('span', { class: `ss-pill ${state}` }, h('span', { class: 'ss-pill-dot', 'aria-hidden': 'true' }), statusText), h('span', { class: 'sc-date' }, longDate(S.dash.today))),
     h('div', { class: 'sc-time' }, timeEl, ampmEl),
-    a ? h('div', { class: 'sc-site' }, icon('pin', 18), h('span', {}, a.worksite_label)) : null,
+    a ? h('div', { class: 'sc-site' }, icon('pin', 18), h('span', {}, a.worksite_label)) : hereChip(opts),
     a ? h('div', { class: 'sc-worked' }, worked, h('span', { class: 'sc-worked-label' }, state === 'lunch' ? 'on lunch' : 'worked')) : null,
     h('div', { class: 'sc-actions' }, shiftActions(a, state, opts.preview)),
     figs.length ? h('div', { class: 'sc-figs' }, figs.map(([l, v]) => h('span', { class: 'sc-fig' }, h('span', { class: 'sc-fig-label' }, l), h('strong', {}, v)))) : null);
@@ -2349,6 +2349,56 @@ function simpleClock(figs = [], opts = {}) {
   else every(1000, paint);
   return el;
 }
+// Not clocked in: where the phone is right now (the street a clock-in would use). It never makes the phone ask
+// for location by itself: when location isn't allowed yet, a button asks. It uses the same location the
+// app already gets ready for clocking in, so it adds no extra tracking.
+function hereChip(opts = {}) {
+  if (opts.preview) return h('div', { class: 'here-chip found' }, h('span', { class: 'here-ic' }, icon('pin', 16)),
+    h('span', { class: 'here-txt' }, h('span', { class: 'here-lbl' }, 'You’re at'), h('strong', {}, '17 Street, Kelowna')));
+  if (S.settings?.location_mode === 'manual_only' || !navigator.geolocation || !window.isSecureContext) return null;
+  const el = h('div', { class: 'here-chip', role: 'status', 'aria-live': 'polite' });
+  let pst = null, shown = '', lastKey = '', asked = false, tick = 0;
+  const place = (p) => (p?.street ? `${p.street}${p.locality ? `, ${p.locality}` : ''}` : '');
+  const draw = (cls, ...kids) => { el.className = `here-chip ${cls}`; put(el, ...kids); };
+  const askBtn = (label) => h('button', { class: 'here-btn', type: 'button', onclick: async () => {
+    asked = true; draw('finding', h('span', { class: 'here-ic spin-dot' }), h('span', { class: 'here-txt' }, 'Finding where you are…'));
+    await warmLocation({ ask: true, minutes: 5 });
+  } }, icon('pin', 16), label);
+  const paint = async () => {
+    if (!el.isConnected && el.dataset.on) { clearInterval(tick); return; }
+    if (el.isConnected) el.dataset.on = '1';
+    const perm = pst?.state || 'unknown';   // follows the phone's setting live
+    const f = WARM.fix;
+    // an old position (the app was in the background, or the 2-minute warm-up ended): get a fresh one
+    if ((perm === 'granted' || asked) && WARM.id === null && (!f || Date.now() - f.at > 60000)) warmLocation();
+    if (perm === 'denied' && !f) return draw('off', h('span', { class: 'here-ic' }, icon('alert', 16)),
+      h('span', { class: 'here-txt' }, 'Location is off for Shiftora'),
+      h('button', { class: 'here-btn', type: 'button', onclick: () => { const sh = openSheet({ title: 'Turn on location' }); add(sh.body, locationFixSteps()); } }, 'How to turn it on'));
+    if (!f) {
+      if (perm === 'granted' || (asked && perm !== 'denied')) return shown ? null : draw('finding', h('span', { class: 'here-ic spin-dot' }), h('span', { class: 'here-txt' }, 'Finding where you are…'));
+      return draw('ask', askBtn('Show where I am'));
+    }
+    const key = `${f.latitude.toFixed(4)},${f.longitude.toFixed(4)}`;   // about 10 m
+    if (key === lastKey) return;
+    lastKey = key;
+    let p = null;
+    try { p = await reverseGeocode(f.latitude, f.longitude); } catch { /* shown without a street */ }
+    const txt = place(p);
+    if (!txt && shown) return;
+    shown = txt || 'your location';
+    const rough = f.accuracy > 60;
+    draw('found', h('span', { class: 'here-ic' }, icon('pin', 16)),
+      h('span', { class: 'here-txt' }, h('span', { class: 'here-lbl' }, rough ? 'Near' : 'You’re at'), h('strong', {}, txt || 'Street not found'),
+        h('span', { class: 'here-acc' }, `about ${Math.round(f.accuracy)} m`)));
+  };
+  (async () => {
+    try { pst = await navigator.permissions.query({ name: 'geolocation' }); } catch { /* Safari without this: a button asks */ }
+    paint();
+    tick = every(1500, paint);
+  })();
+  return el;
+}
+
 // the hero of the home and Clock in / out pages, in the chosen style
 function homeHero(style, figs, opts = {}) {
   return style === 'simple' ? simpleClock(figs, opts) : shiftStage(figs, style, opts);
